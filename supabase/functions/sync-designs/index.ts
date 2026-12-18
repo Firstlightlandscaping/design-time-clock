@@ -8,6 +8,9 @@
 // so late changes to it can still be logged.
 //
 // The CRM key comes from the project's secrets. Nothing here prints a name, a fee or a key.
+//
+// Deployed with "Verify JWT" OFF: the public page key would pass that check, so it protects
+// nothing. The job checks its own key instead (x-job-key), which only the database holds.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -62,7 +65,7 @@ function reply(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
   const token = Deno.env.get("AIRTABLE_CRM_READ_TOKEN");
   const url = Deno.env.get("SUPABASE_URL");
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -70,7 +73,14 @@ Deno.serve(async () => {
 
   const db = createClient(url, key, { auth: { persistSession: false } });
 
-  // Anyone holding the page's public key can call this, so it refuses to run back to back.
+  // Only the database's own timer may run this. It sends a key that is made and kept inside
+  // the database (see 003_design_list_timer.sql); the database says yes or no to it.
+  const sent = req.headers.get("x-job-key") ?? "";
+  if (sent.length < 32) return reply(401, { ok: false });
+  const allowed = await db.rpc("job_key_ok", { candidate: sent });
+  if (allowed.error || allowed.data !== true) return reply(401, { ok: false });
+
+  // Never back to back, whatever calls it.
   const last = await db.from("sync_runs").select("ran_at").order("ran_at", { ascending: false }).limit(1);
   if (last.error) return reply(500, { ok: false, error: "Could not read the run log" });
   if (last.data.length && Date.now() - new Date(last.data[0].ran_at).getTime() < MIN_GAP_SECONDS * 1000) {
