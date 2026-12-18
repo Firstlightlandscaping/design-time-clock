@@ -6,6 +6,7 @@
 //   stopped  = the card stopped being Active while it was still a design (client did not continue)
 // A card that is further along when first seen is taken in as "finished" if it has a design fee,
 // so late changes to it can still be logged.
+// crm_active says whether the card is still Active: the clock offers every design that is.
 //
 // The CRM key comes from the project's secrets. Nothing here prints a name, a fee or a key.
 //
@@ -130,6 +131,7 @@ Deno.serve(async (req) => {
         design_by: (f[F.designBy] as string | undefined) ?? null,
         fee_ex_vat: fee,
         crm_list: list || null,
+        crm_active: active,
         state,
         finished_on: finishedOn,
         updated_at: now,
@@ -139,11 +141,13 @@ Deno.serve(async (req) => {
     // A design whose card has gone from the CRM altogether is treated as stopped.
     let gone = 0;
     for (const [id, was] of existing) {
-      if (seen.has(id) || was.state !== "open") continue;
-      const upd = await db.from("designs")
-        .update({ state: "stopped", finished_on: today, updated_at: now }).eq("crm_card_id", id);
+      if (seen.has(id)) continue;
+      const change = was.state === "open"
+        ? { state: "stopped", crm_active: false, finished_on: today, updated_at: now }
+        : { crm_active: false };
+      const upd = await db.from("designs").update(change).eq("crm_card_id", id);
       if (upd.error) throw new Error("Could not mark a removed design as stopped");
-      gone++;
+      if (was.state === "open") gone++;
     }
 
     if (rows.length) {
