@@ -1,0 +1,58 @@
+// Everything the page asks the database for goes through here, so the screen code never talks
+// to Supabase directly. demo.js offers the same list of calls with made-up data.
+window.makeApi = function (cfg) {
+  const client = window.supabase.createClient(cfg.url, cfg.publishableKey);
+
+  function check(result) {
+    if (result.error) throw new Error(result.error.message || "Something went wrong");
+    return result.data;
+  }
+
+  return {
+    demo: false,
+
+    async loggedIn() {
+      const { data } = await client.auth.getSession();
+      return !!data.session;
+    },
+
+    async signIn(name, password) {
+      const typed = name.trim().toLowerCase();
+      const email = typed.includes("@") ? typed : typed + "@" + cfg.loginDomain;
+      const { error } = await client.auth.signInWithPassword({ email, password });
+      if (error) {
+        if (/invalid login/i.test(error.message)) throw new Error("That name and password do not match.");
+        throw new Error(error.message);
+      }
+    },
+
+    async signOut() {
+      await client.auth.signOut();
+    },
+
+    // who I am, the database's time, today's day, the running clock, today's entries
+    async state() {
+      return check(await client.rpc("my_clock"));
+    },
+
+    async designs() {
+      return check(await client.from("designs")
+        .select("id, name, design_by, hours_quoted, state")
+        .eq("crm_active", true)
+        .order("name"));
+    },
+
+    // one number per design: seconds worked on it by everyone
+    async totals() {
+      return check(await client.rpc("design_totals"));
+    },
+
+    async start(designId, kind, note) {
+      return check(await client.rpc("clock_start", { p_design: designId, p_kind: kind, p_note: note || null }));
+    },
+
+    async stop() {
+      return check(await client.rpc("clock_stop"));
+    },
+  };
+};
