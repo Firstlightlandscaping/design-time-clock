@@ -51,7 +51,7 @@ begin
 end $$;
 
 -- a change or a delete: how many rows it touched, or why it was refused
-create function clock_test.did(test text, expected text, q text) returns void language plpgsql as $
+create function clock_test.did(test text, expected text, q text) returns void language plpgsql as $$
 declare n bigint;
 begin
   begin
@@ -61,7 +61,7 @@ begin
   exception when others then
     perform clock_test.note(test, expected, 'refused: ' || sqlerrm);
   end;
-end $;
+end $$;
 
 grant usage on schema clock_test to authenticated, anon;
 grant execute on all functions in schema clock_test to authenticated, anon;
