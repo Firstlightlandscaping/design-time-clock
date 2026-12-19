@@ -4,7 +4,11 @@ window.makeApi = function (cfg) {
   const client = window.supabase.createClient(cfg.url, cfg.publishableKey);
 
   function check(result) {
-    if (result.error) throw new Error(result.error.message || "Something went wrong");
+    if (result.error) {
+      const m = result.error.message || "Something went wrong";
+      // the database's own wording for two entries covering the same minutes
+      throw new Error(m.includes("entries_no_overlap") ? "That overlaps time already on the clock" : m);
+    }
     return result.data;
   }
 
