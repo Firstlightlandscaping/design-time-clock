@@ -30,7 +30,7 @@ window.makeApi = function (cfg) {
       await client.auth.signOut();
     },
 
-    // who I am, the database's time, today's day, the running clock, today's entries
+    // who I am, the database's time, today's day, the running clock, today's entries, any day left open
     async state() {
       return check(await client.rpc("my_clock"));
     },
@@ -53,6 +53,17 @@ window.makeApi = function (cfg) {
 
     async stop() {
       return check(await client.rpc("clock_stop"));
+    },
+
+    // say what a stretch with no clock was
+    async fillGap(dayId, fromIso, toIso, designId, kind, note) {
+      return check(await client.rpc("fill_gap", { p_day: dayId, p_from: fromIso, p_to: toIso,
+                                                  p_design: designId, p_kind: kind, p_note: note || null }));
+    },
+
+    // finish a day: now, or at the time given (a day finished afterwards)
+    async finishDay(dayId, finishedIso) {
+      return check(await client.rpc("finish_day", { p_day: dayId, p_finished: finishedIso || null }));
     },
   };
 };
