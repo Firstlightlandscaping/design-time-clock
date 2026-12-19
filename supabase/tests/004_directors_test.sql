@@ -50,6 +50,19 @@ begin
   end;
 end $$;
 
+-- a change or a delete: how many rows it touched, or why it was refused
+create function clock_test.did(test text, expected text, q text) returns void language plpgsql as $
+declare n bigint;
+begin
+  begin
+    execute q;
+    get diagnostics n = row_count;
+    perform clock_test.note(test, expected, n || ' row(s)');
+  exception when others then
+    perform clock_test.note(test, expected, 'refused: ' || sqlerrm);
+  end;
+end $;
+
 grant usage on schema clock_test to authenticated, anon;
 grant execute on all functions in schema clock_test to authenticated, anon;
 
@@ -89,8 +102,10 @@ select clock_test.rows('03 a designer reads the directors'' people list', 'refus
   'select * from public.director_people(public.london_today() - 7, public.london_today())');
 select clock_test.rows('04 a designer opens her own closed day again', 'refused: Directors only',
   $q$select * from public.reopen_day(clock_test.id('a_day'))$q$);
-select clock_test.rows('05 a designer changes an entry on her closed day', 'refused',
-  $q$update public.entries set kind = 'general_admin' where day_id = clock_test.id('a_day') and kind = 'break' returning 1$q$);
+select clock_test.did('05 a designer changes an entry on her closed day', 'refused: That day is closed',
+  $q$update public.entries set kind = 'general_admin' where day_id = clock_test.id('a_day') and kind = 'break'$q$);
+select clock_test.did('05b a designer deletes an entry of her own', '0 row(s)',
+  $q$delete from public.entries where day_id = clock_test.id('a_day') and kind = 'break'$q$);
 
 -- ------------------------------------------------------------------ as a director
 select clock_test.act_as('dir');
@@ -111,19 +126,19 @@ select clock_test.rows('10 a week with none of her days in it has no row for her
      where person_id = clock_test.id('a')$q$);
 select clock_test.rows('11 the director reads her entries', '3 row(s)',
   $q$select 1 from public.entries where day_id = clock_test.id('a_day')$q$);
-select clock_test.rows('12 the director shortens her break to 12:20', '1 row(s)',
+select clock_test.did('12 the director shortens her break to 12:20', '1 row(s)',
   $q$update public.entries set ended_at = clock_test.y('12:20')
-     where day_id = clock_test.id('a_day') and kind = 'break' returning 1$q$);
+     where day_id = clock_test.id('a_day') and kind = 'break'$q$);
 select clock_test.val('13 the old version is kept, with who changed it', 'update, by the director: true, was 12:30',
   $q$select action || ', by the director: ' || (changed_by = clock_test.id('dir'))::text || ', was ' ||
             to_char((before->>'ended_at')::timestamptz at time zone 'Europe/London', 'HH24:MI')
      from public.entry_changes c join public.entries e on e.id = c.entry_id
      where e.day_id = clock_test.id('a_day')$q$);
-select clock_test.rows('14 the director stretches Concept over Amendments (overlap)', 'refused',
+select clock_test.did('14 the director stretches Concept over Amendments (overlap)', 'refused: conflicting key value',
   $q$update public.entries set ended_at = clock_test.y('11:30')
-     where day_id = clock_test.id('a_day') and kind = 'concept' returning 1$q$);
-select clock_test.rows('15 the director deletes the break', '1 row(s)',
-  $q$delete from public.entries where day_id = clock_test.id('a_day') and kind = 'break' returning 1$q$);
+     where day_id = clock_test.id('a_day') and kind = 'concept'$q$);
+select clock_test.did('15 the director deletes the break', '1 row(s)',
+  $q$delete from public.entries where day_id = clock_test.id('a_day') and kind = 'break'$q$);
 select clock_test.val('16 the deleted entry is kept in the history too', '1',
   $q$select count(*)::text from public.entry_changes where action = 'delete' and (before->>'day_id')::uuid = clock_test.id('a_day')$q$);
 select clock_test.rows('17 the director opens the day again', '1 row(s)',
