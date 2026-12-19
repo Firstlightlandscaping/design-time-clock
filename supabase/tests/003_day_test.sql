@@ -77,13 +77,14 @@ insert into public.entries (person_id, day_id, design_id, kind, started_at)
 values (clock_test.id('a'), clock_test.id('a_day'), clock_test.id('design'), 'concept', clock_test.y('13:10'));
 
 -- Designer B, yesterday: 09:00-10:00, 10:05-10:30 (5 minutes with no clock), 11:00-12:00 (30 minutes
--- with no clock), and never pressed Finish day.
+-- with no clock), and never pressed Finish day. The 10:30 stop is 456 millionths of a second past the
+-- half hour, as a real clock's would be; a browser would hand back 10:30:00.000.
 with x as (insert into public.days (person_id, day, started_at)
            values (clock_test.id('b'), public.london_today() - 1, clock_test.y('09:00')) returning id)
 select set_config('clock_test.b_day', id::text, true) from x;
 insert into public.entries (person_id, day_id, design_id, kind, started_at, ended_at) values
   (clock_test.id('b'), clock_test.id('b_day'), clock_test.id('design'), 'concept', clock_test.y('09:00'), clock_test.y('10:00')),
-  (clock_test.id('b'), clock_test.id('b_day'), null,                    'break',   clock_test.y('10:05'), clock_test.y('10:30')),
+  (clock_test.id('b'), clock_test.id('b_day'), null,                    'break',   clock_test.y('10:05'), clock_test.y('10:30') + interval '456 microseconds'),
   (clock_test.id('b'), clock_test.id('b_day'), clock_test.id('design'), 'concept', clock_test.y('11:00'), clock_test.y('12:00'));
 
 -- ------------------------------------------------------------------ the job that stops forgotten clocks
@@ -159,13 +160,17 @@ select clock_test.rows('27 B fills time on A''s day', 'refused',
   $q$select * from public.fill_gap(clock_test.id('a_day'), clock_test.y('15:00'), clock_test.y('15:30'), null, 'break')$q$);
 select clock_test.rows('28 B fills time dated today on yesterday''s day', 'refused',
   $q$select * from public.fill_gap(clock_test.id('b_day'), clock_test.y('23:50'), clock_test.y('23:50') + interval '15 minutes', null, 'break')$q$);
-select clock_test.rows('29 B says 10:30-10:45 was an enquiry', '1 row(s)',
+select clock_test.rows('29 B says 10:30-10:45 was an enquiry (given to the millisecond, as a browser does)', '1 row(s)',
   $q$select * from public.fill_gap(clock_test.id('b_day'), clock_test.y('10:30'), clock_test.y('10:45'), null, 'enquiry')$q$);
 select clock_test.rows('30 and 10:45-11:00 was Other on the design, with a note', '1 row(s)',
   $q$select * from public.fill_gap(clock_test.id('b_day'), clock_test.y('10:45'), clock_test.y('11:00'),
                                    clock_test.id('design'), 'design_other', 'Looking at levels')$q$);
 select clock_test.val('31 both are marked filled in after', '2',
   $q$select count(*)::text from public.entries where day_id = clock_test.id('b_day') and how = 'filled_in_after'$q$);
+select clock_test.val('31b the first starts exactly where the 10:30 clock stopped', 'true',
+  $q$select (f.started_at = c.ended_at)::text from public.entries f, public.entries c
+     where f.day_id = clock_test.id('b_day') and f.kind = 'enquiry'
+       and c.day_id = clock_test.id('b_day') and c.kind = 'break'$q$);
 select clock_test.val('32 B finishes at 12:30: 30 minutes after her last clock', 'refused: There is time with no clock from 12:00',
   $q$select id::text from public.finish_day(clock_test.id('b_day'), clock_test.y('12:30'))$q$);
 select clock_test.val('33 B finishes at 11:30: before her last clock ended', 'refused: You had a clock running until 12:00',

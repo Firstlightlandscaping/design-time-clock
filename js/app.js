@@ -165,16 +165,19 @@
   }
 
   // Stretches with no clock longer than the limit. endMs: where the day ends, to check the last stretch too.
+  // fromIso and toIso are the database's own times for the two ends. They are finer than the
+  // millisecond this page counts in, and are sent back as they came so nothing overlaps.
   function findGaps(entries, endMs) {
     const list = entries.slice().sort((a, b) => startOf(a) - startOf(b));
     const gaps = [];
     for (let i = 1; i < list.length; i++) {
       const from = endOf(list[i - 1]), to = startOf(list[i]);
-      if (to - from > S.gapMs) gaps.push({ from, to });
+      if (to - from > S.gapMs) gaps.push({ from, to, fromIso: list[i - 1].ended_at, toIso: list[i].started_at });
     }
     if (endMs !== null && list.length) {
-      const from = Math.max(...list.map(endOf));
-      if (endMs - from > S.gapMs) gaps.push({ from, to: endMs, tail: true });
+      const last = list.reduce((a, b) => (endOf(b) > endOf(a) ? b : a));
+      const from = endOf(last);
+      if (endMs - from > S.gapMs) gaps.push({ from, to: endMs, fromIso: last.ended_at, tail: true });
     }
     return gaps;
   }
@@ -377,9 +380,11 @@
     }
     const split = S.splitOn;
     act(async () => {
-      await api.fillGap(g.dayId, iso(g.from), iso(until), p.group === "design" ? p.designId : null, p.kind,
+      const fromIso = g.fromIso || iso(g.from);
+      const toIso = split || g.toNow ? iso(until) : g.toIso || iso(g.to);
+      await api.fillGap(g.dayId, fromIso, toIso, p.group === "design" ? p.designId : null, p.kind,
         p.kind === "design_other" || p.kind === "other" ? note : null);
-      S.rest = split ? { dayId: g.dayId, from: until, to: g.to, toNow: g.toNow, tail: g.tail } : null;
+      S.rest = split ? { dayId: g.dayId, from: until, to: g.to, toIso: g.toIso, toNow: g.toNow, tail: g.tail } : null;
       if (!split) S.tailOpen = false;
       S.gapKey = null;
     });
