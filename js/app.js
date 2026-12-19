@@ -671,7 +671,7 @@
     else if (S.screen === "noperson") root.replaceChildren(noPersonScreen());
     else root.replaceChildren(S.stale ? morningScreen(g) : clockScreen(g));
 
-    const focus = document.querySelector("[data-focus]");
+    const focus = document.querySelector(".overlay [data-focus]") || document.querySelector("[data-focus]");
     if (focus) { focus.focus(); if (focus.type === "text") focus.setSelectionRange(focus.value.length, focus.value.length); }
     renderPip();
     tick();
