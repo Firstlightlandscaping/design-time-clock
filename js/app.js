@@ -91,6 +91,7 @@
 
   const S = {
     screen: "loading",          // loading | login | noperson | clock
+    view: "clock",              // clock | directors (directors only)
     person: null,
     designs: [],
     totals: {},                 // design id -> seconds worked by everyone, as at totalsAt
@@ -242,7 +243,7 @@
     if (S.screen !== "clock") return;
     const before = signature();
     try { await load(); } catch (e) { S.offline = true; }
-    if (signature() !== before) render();
+    if (signature() !== before && S.view !== "directors") render();
     tick();
   }
 
@@ -486,6 +487,7 @@
     if (S.running && !window.confirm("Your clock is still running. Log out anyway? The clock keeps running.")) return;
     if (S.pip) S.pip.close();
     await api.signOut();
+    S.view = "clock";
     S.screen = "login";
     S.person = null;
     S.error = "";
@@ -674,6 +676,7 @@
     if (S.screen === "loading") root.replaceChildren(h("p", { class: "loading" }, "Loading..."));
     else if (S.screen === "login") root.replaceChildren(loginScreen());
     else if (S.screen === "noperson") root.replaceChildren(noPersonScreen());
+    else if (S.view === "directors" && S.person.is_director) root.replaceChildren(directors.page());
     else root.replaceChildren(S.stale ? morningScreen(g) : clockScreen(g));
 
     const focus = document.querySelector(".overlay [data-focus]") || document.querySelector("[data-focus]");
@@ -971,6 +974,9 @@
       logo(),
       h("div", { class: "head-right" },
         h("span", { class: "who" }, S.person.name),
+        S.person.is_director
+          ? h("button", { class: "btn small", type: "button", onclick: toggleView }, S.view === "directors" ? "My clock" : "Directors' page")
+          : null,
         canPip && full ? h("button", { class: "btn small", type: "button", onclick: toggleCorner }, S.pip ? "Close corner window" : "Corner window") : null,
         reminders,
         h("button", { class: "btn small plain", type: "button", onclick: logOut }, "Log out")));
@@ -1038,6 +1044,25 @@
         h("h2", {}, "What is on the clock for " + short),
         S.stale.entries.length ? entryTable(S.stale.entries) : h("p", { class: "hint" }, "Nothing.")));
     return h("div", { class: "page" }, behind, g ? gapForm(g) : null);
+  }
+
+  // ---------------------------------------------------------------- the directors' page (js/directors.js)
+
+  const directors = window.makeDirectorsPage({
+    api, h, hoursText, hhmm, dayName, londonDate, typedTime, LABEL, DESIGN_KINDS, OTHER_KINDS, now,
+    redraw: () => render(), header: () => pageHeader(false),
+  });
+
+  function toggleView() {
+    S.error = "";
+    if (S.view === "directors") {
+      S.view = "clock";
+      act(async () => {});          // read the clock again: entries may have been changed
+    } else {
+      S.view = "directors";
+      render();
+      directors.open();
+    }
   }
 
   // ---------------------------------------------------------------- start

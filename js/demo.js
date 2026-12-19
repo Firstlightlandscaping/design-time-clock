@@ -7,6 +7,7 @@
 //   ?demo=morning    yesterday was left open (last clock stopped at 15:48)
 //   ?demo=left       yesterday a clock was left running and was stopped at 16:30
 //   ?demo=stopped    today, the clock has just been stopped at 16:30
+//   ?demo=director   logged in as a director, to see the directors' page
 window.makeDemoApi = function (scenario) {
   const me = { id: "demo-person", name: "Demo designer", is_director: false, crm_names: ["Demo designer"] };
   const hour = 3600, minute = 60 * 1000;
@@ -69,6 +70,15 @@ window.makeDemoApi = function (scenario) {
     d.clock_left_running = true;
     addEntry(d, null, "general_admin", at(yesterday, "08:02"), at(yesterday, "13:10"));
     addEntry(d, "d1", "concept", at(yesterday, "13:10"), at(yesterday, "16:30"), { force_stopped: true });
+  } else if (scenario === "director") {
+    me.is_director = true;
+    me.name = "Demo director";
+    const n = Date.now(), d = addDay(todayDate(), n - 200 * minute);
+    addEntry(d, null, "general_admin", n - 200 * minute, n - 150 * minute);
+    addEntry(d, "d1", "concept", n - 150 * minute, n - 60 * minute);
+    addEntry(d, "d1", "amendments", n - 60 * minute, n - 30 * minute, { how: "filled_in_after" });
+    d.finished_at = iso(n - 30 * minute);
+    d.closed_at = iso(n - 30 * minute);
   } else if (scenario === "stopped") {
     const n = Date.now(), d = addDay(todayDate(), n - 200 * minute);
     d.clock_left_running = true;
@@ -196,6 +206,77 @@ window.makeDemoApi = function (scenario) {
       d.closed_next_day = !isToday;
       d.clock_left_running = d.clock_left_running || leftRunning;
       return { ...d, entries: undefined };
+    },
+
+    // ---- the directors' page
+
+    async directorDesigns() {
+      if (!me.is_director) throw new Error("Directors only");
+      const worked = Object.fromEntries((await this.totals()).map((t) => [t.design_id, t.worked_seconds]));
+      const amend = { d1: 1.5 * hour, d3: 6 * hour, d6: 2 * hour };
+      const month = (back) => { const t = new Date(); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() - back); return t.toISOString().slice(0, 10); };
+      const rows = designs.map((g) => ({
+        design_id: g.id, name: g.name, design_by: g.design_by, hours_quoted: g.hours_quoted, state: g.state, crm_active: true,
+        finished_on: g.state === "open" ? null : month(0), worked_seconds: worked[g.id] || 0,
+        amendments_seconds: amend[g.id] || 0, unconfirmed_seconds: g.id === "d2" ? 3.3 * hour : 0,
+      }));
+      rows.push({ design_id: "d7", name: "Example garden, Gorse Hill", design_by: "Demo designer", hours_quoted: 19, state: "finished",
+                  crm_active: false, finished_on: month(1), worked_seconds: 26.7 * hour, amendments_seconds: 9 * hour, unconfirmed_seconds: 0 });
+      rows.push({ design_id: "d8", name: "Example garden, Hazel Bank", design_by: "Someone else", hours_quoted: 22, state: "stopped",
+                  crm_active: false, finished_on: month(1), worked_seconds: 20.25 * hour, amendments_seconds: 0, unconfirmed_seconds: 0 });
+      return rows;
+    },
+
+    async directorPeople(from) {
+      if (!me.is_director) throw new Error("Directors only");
+      const t = new Date(todayDate() + "T12:00:00Z");
+      t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
+      if (from !== t.toISOString().slice(0, 10)) return [];
+      return [
+        { person_id: "p2", name: "Designer A", design_seconds: 23.4 * hour, other_seconds: 8.25 * hour, filled_seconds: 2.8 * hour,
+          unconfirmed_seconds: 0, days: 4, days_not_closed_on_the_day: 0, days_clock_left_running: 0 },
+        { person_id: "p3", name: "Designer B", design_seconds: 14.75 * hour, other_seconds: 9.5 * hour, filled_seconds: 7.75 * hour,
+          unconfirmed_seconds: 3.3 * hour, days: 4, days_not_closed_on_the_day: 2, days_clock_left_running: 1 },
+      ];
+    },
+
+    async people() {
+      return [{ id: me.id, name: me.name }, { id: "p2", name: "Designer A" }, { id: "p3", name: "Designer B" }];
+    },
+
+    async dayEntries(date, personId) {
+      return days.filter((x) => x.day === date && (!personId || personId === me.id))
+        .map((x) => ({ ...x, entries: x.entries.map((e) => ({ ...e })) }));
+    },
+
+    async changeEntry(id, patch) {
+      const e = allEntries().find((x) => x.id === id);
+      if (!e) throw new Error("That entry could not be changed");
+      const next = { ...e, ...patch };
+      checkKind(next.design_id, next.kind, next.note);
+      if (next.ended_at && !(Date.parse(next.ended_at) > Date.parse(next.started_at))) throw new Error("That entry ends before it starts");
+      const day = days.find((x) => x.id === e.day_id);
+      if (day.entries.some((o) => o !== e && Date.parse(next.started_at) < endOf(o) && endOf(next) > Date.parse(o.started_at))) {
+        throw new Error("That overlaps time already on the clock");
+      }
+      Object.assign(e, patch);
+    },
+
+    async deleteEntry(id) {
+      for (const day of days) {
+        const i = day.entries.findIndex((x) => x.id === id);
+        if (i >= 0) { day.entries.splice(i, 1); return; }
+      }
+      throw new Error("That entry could not be deleted");
+    },
+
+    async reopenDay(id) {
+      const day = days.find((x) => x.id === id);
+      if (!day || !day.closed_at) throw new Error("That day is not finished, so there is nothing to open");
+      day.closed_at = null;
+      day.finished_at = null;
+      day.closed_next_day = false;
+      return { ...day, entries: undefined };
     },
   };
 };

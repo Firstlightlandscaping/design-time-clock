@@ -65,5 +65,42 @@ window.makeApi = function (cfg) {
     async finishDay(dayId, finishedIso) {
       return check(await client.rpc("finish_day", { p_day: dayId, p_finished: finishedIso || null }));
     },
+
+    // ---- the directors' page. The database refuses all of these to anyone who is not a director.
+
+    async directorDesigns() {
+      return check(await client.rpc("director_designs"));
+    },
+
+    async directorPeople(from, to) {
+      return check(await client.rpc("director_people", { p_from: from, p_to: to }));
+    },
+
+    async people() {
+      return check(await client.from("people").select("id, name").eq("active", true).order("name"));
+    },
+
+    // everyone's day (or one person's) on a date, with its entries
+    async dayEntries(date, personId) {
+      let q = client.from("days")
+        .select("id, person_id, day, started_at, finished_at, closed_at, closed_next_day, clock_left_running, entries(*)")
+        .eq("day", date);
+      if (personId) q = q.eq("person_id", personId);
+      return check(await q);
+    },
+
+    async changeEntry(id, patch) {
+      const rows = check(await client.from("entries").update(patch).eq("id", id).select("id"));
+      if (!rows.length) throw new Error("That entry could not be changed");
+    },
+
+    async deleteEntry(id) {
+      const rows = check(await client.from("entries").delete().eq("id", id).select("id"));
+      if (!rows.length) throw new Error("That entry could not be deleted");
+    },
+
+    async reopenDay(id) {
+      return check(await client.rpc("reopen_day", { p_day: id }));
+    },
   };
 };
