@@ -307,6 +307,7 @@
     }
     S.noteFor = null;
     if (S.running && S.running.kind === kind && (S.running.design_id || null) === designId) { render(); return; } // already on it
+    askForReminders();
     act(() => api.start(designId, kind, null));
   }
 
@@ -315,6 +316,7 @@
     if (note.length < 2) return fail("Type what it was first, then press Start.");
     const group = S.noteFor;
     S.noteFor = null;
+    askForReminders();
     act(() => api.start(group === "design" ? S.selected : null, group === "design" ? "design_other" : "other", note));
   }
 
@@ -349,6 +351,7 @@
       setPaused(null);
       return fail("That design is not on the list any more. Choose what you are doing.");
     }
+    askForReminders();
     act(() => api.start(p.design_id, p.kind, p.note));
   }
 
@@ -504,9 +507,18 @@
 
   const canNotify = "Notification" in window;
 
-  async function turnOnReminders() {
-    const answer = await Notification.requestPermission();
-    if (answer !== "granted") S.error = "Chrome is blocking reminders for this page. Allow notifications in Chrome's site settings.";
+  // Chrome shows a reminder only if the person has allowed it, once on each computer. Ask the first
+  // time a clock is started, so there is no button to find. Must be called from a button press.
+  function askForReminders() {
+    if (!canNotify || Notification.permission !== "default") return;
+    try {
+      const asked = Notification.requestPermission();
+      if (asked && asked.then) asked.then(() => render(), () => {});
+    } catch (e) { /* notifications not available here */ }
+  }
+
+  function remindersBlocked() {
+    S.error = "Chrome is blocking reminders for this page. Click the icon to the left of the web address, then allow Notifications.";
     render();
   }
 
@@ -969,7 +981,8 @@
   function pageHeader(full) {
     const reminders = !canNotify || !full ? null
       : Notification.permission === "granted" ? h("span", { class: "tag" }, "Reminders on")
-      : h("button", { class: "btn small", type: "button", onclick: turnOnReminders }, "Turn on reminders");
+      : Notification.permission === "denied" ? h("button", { class: "btn small plain", type: "button", onclick: remindersBlocked }, "Reminders blocked")
+      : null;
     return h("header", {},
       logo(),
       h("div", { class: "head-right" },
