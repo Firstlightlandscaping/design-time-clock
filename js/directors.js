@@ -1,16 +1,22 @@
 // The directors' page: "Today" at the top (who is on the clock, which days are not accounted for),
-// then three tabs. Designs (opens first), People, Entries.
+// then four tabs. Designs (opens first), People, Entries, Directors' time.
 // Only a director's login gets any of this from the database; the page hiding the button is a
 // courtesy, not the lock (see supabase/001 and 008).
 window.makeDirectorsPage = function (ctx) {
   "use strict";
-  const { api, h, hoursText, hhmm, dayName, londonDate, londonMs, typedTime, LABEL, REASON, OFF_REASONS, DESIGN_KINDS, OTHER_KINDS, now, redraw, header } = ctx;
+  const { api, h, hoursText, hhmm, dayName, londonDate, londonMs, typedTime, LABEL, REASON, OFF_REASONS, DESIGN_KINDS, OTHER_KINDS, now, redraw, header, me } = ctx;
 
   const NEAR_SHARE = 0.15;          // "close to its hours", as on the designer's screen
   const FILLED_SHARE = 0.25;        // a quarter or more filled in afterwards stands out (Claude's number)
   const DESIGN_KIND_SET = new Set(DESIGN_KINDS.map((k) => k[0]));
   const iso = (ms) => new Date(ms).toISOString();
   const monthFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
+  const shortFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
+  const shortYearFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+
+  // Directors' own time on a design. Never part of the design's hours.
+  const TIME_KINDS = [["survey", "Survey"], ["meeting", "Meeting"], ["other", "Other"]];
+  const TIME_LABEL = Object.fromEntries(TIME_KINDS);
 
   function addDays(date, n) {
     const [y, m, d] = date.split("-").map(Number);
@@ -34,6 +40,9 @@ window.makeDirectorsPage = function (ctx) {
     daysOff: [],            // "holiday", "sick"... said for the day shown on the Entries tab
     glance: null,           // today at a glance: { people, waiting }
     edit: null,             // the entry being changed
+    time: [],               // directors' own time, newest first
+    tform: null,            // the "add directors' time" form
+    tedit: null,            // the directors' time entry being changed
     months: new Set(),      // finished months that are unfolded
     monthsSet: false,
   };
@@ -43,8 +52,9 @@ window.makeDirectorsPage = function (ctx) {
   async function load() {
     D.error = "";
     try { D.glance = await api.directorToday(); } catch (e) { D.glance = null; }
+    try { D.time = await api.directorTime(); } catch (e) { D.time = []; }
     try {
-      if (D.tab === "designs") {
+      if (D.tab === "designs" || D.tab === "time") {
         D.designs = await api.directorDesigns();
       } else if (D.tab === "people") {
         D.people = await api.directorPeople(D.weekStart, addDays(D.weekStart, 6));
@@ -85,6 +95,7 @@ window.makeDirectorsPage = function (ctx) {
   function go(tab) {
     D.tab = tab;
     D.edit = null;
+    D.tedit = null;
     D.ready = false;
     redraw();
     run(async () => {});
@@ -163,29 +174,52 @@ window.makeDirectorsPage = function (ctx) {
     return h("td", { class: near ? "cell near" : "" }, hoursText(left) + " left");
   }
 
+  // Whole days from one date to another.
+  const daysBetween = (from, to) => Math.round((Date.parse(to + "T12:00:00Z") - Date.parse(from + "T12:00:00Z")) / 86400000);
+  const shortDate = (date) => (date.slice(0, 4) === today().slice(0, 4) ? shortFmt : shortYearFmt).format(new Date(date + "T12:00:00Z"));
+  function ageText(days) {
+    if (days < 0) return null;
+    if (days === 0) return "today";
+    if (days < 14) return days + (days === 1 ? " day" : " days");
+    return Math.floor(days / 7) + " weeks";
+  }
+
+  // A design is taken to have started on the survey date on its CRM card.
+  function startCells(d, finished) {
+    if (!d.survey_date) return [h("td", { class: "muted" }, "No survey date"), h("td", { class: "muted" }, "-")];
+    const until = finished ? d.finished_on : today();
+    const age = until ? ageText(daysBetween(d.survey_date, until)) : null;
+    return [h("td", { class: "nowrap" }, shortDate(d.survey_date)),
+            h("td", { class: "nowrap" }, age || (finished ? "-" : "Survey to come"))];
+  }
+
   function designRow(d, finished) {
     return h("tr", {},
       h("td", {}, h("b", {}, d.name)),
       h("td", {}, d.design_by || "-"),
+      startCells(d, finished),
       h("td", { class: "num-col" }, d.hours_quoted === null ? "none" : hoursText(d.hours_quoted * 3600)),
       h("td", { class: "num-col" }, hoursText(d.worked_seconds),
         d.unconfirmed_seconds > 0 ? h("div", { class: "mark" }, "+ " + hoursText(d.unconfirmed_seconds) + " not confirmed") : null),
       leftCell(d, finished),
-      h("td", { class: "num-col" }, d.amendments_seconds > 0 ? hoursText(d.amendments_seconds) : "-"));
+      h("td", { class: "num-col" }, d.amendments_seconds > 0 ? hoursText(d.amendments_seconds) : "-"),
+      h("td", { class: "num-col" }, d.directors_seconds > 0 ? hoursText(d.directors_seconds) : "-"));
   }
 
   function designTable(rows, finished) {
     return h("table", { class: "grid" },
       h("thead", {}, h("tr", {},
-        h("th", {}, "Design"), h("th", {}, "By"), h("th", { class: "num-col" }, "Quoted"), h("th", { class: "num-col" }, "Worked"),
-        h("th", {}, finished ? "Over or under" : "Left"), h("th", { class: "num-col" }, "Amendments"))),
+        h("th", {}, "Design"), h("th", {}, "By"), h("th", {}, "Survey"), h("th", {}, finished ? "Took" : "Running"),
+        h("th", { class: "num-col" }, "Quoted"), h("th", { class: "num-col" }, "Worked"),
+        h("th", {}, finished ? "Over or under" : "Left"), h("th", { class: "num-col" }, "Amendments"),
+        h("th", { class: "num-col", title: "Neal and Liam's own time. Not part of Worked or Left." }, "Directors"))),
       h("tbody", {}, rows.map((d) => designRow(d, finished))));
   }
 
   function designsTab() {
     const left = (d) => (d.hours_quoted === null ? Infinity : d.hours_quoted * 3600 - d.worked_seconds);
     const openList = D.designs.filter((d) => d.state === "open").sort((a, b) => left(a) - left(b) || a.name.localeCompare(b.name));
-    const done = D.designs.filter((d) => d.state !== "open" && (d.worked_seconds > 0 || d.unconfirmed_seconds > 0));
+    const done = D.designs.filter((d) => d.state !== "open" && (d.worked_seconds > 0 || d.unconfirmed_seconds > 0 || d.directors_seconds > 0));
     const byMonth = new Map();
     for (const d of done) {
       const key = d.finished_on ? d.finished_on.slice(0, 7) : "0000-00";
@@ -199,7 +233,8 @@ window.makeDirectorsPage = function (ctx) {
     return h("div", {},
       h("section", { class: "card wide" },
         h("h2", {}, "Open designs, " + openList.length + ". Least hours left first"),
-        openList.length ? designTable(openList, false) : h("p", { class: "hint" }, "No open designs on the list.")),
+        openList.length ? designTable(openList, false) : h("p", { class: "hint" }, "No open designs on the list."),
+        openList.length ? h("p", { class: "hint" }, "Running is counted from the survey date on the CRM card. Directors is your and Liam's own time: it is not in Worked or Left.") : null),
       h("section", { class: "card wide" },
         h("h2", {}, "Finished designs"),
         keys.length ? keys.map((key) => {
@@ -374,6 +409,151 @@ window.makeDirectorsPage = function (ctx) {
         : D.daysOff.length ? null : h("p", { class: "hint" }, "Nothing recorded on that day."));
   }
 
+  // ---------------------------------------------------------------- Directors' time
+
+  const blankForm = () => ({ design_id: "", kind: "", note: "", day: today(), hours: "", minutes: "" });
+  const lengthOf = (t) => (t.seconds === null ? (now() - Date.parse(t.started_at)) / 1000 : t.seconds);
+  const timeDesign = (t) => (t.design && t.design.name) || designName(t.design_id);
+  const timeWho = (t) => (t.person && t.person.name) || "Someone";
+
+  // What the form holds, checked. Gives back nothing (and shows why) if something is missing.
+  function timeInput(f, needLength) {
+    const stop = (text) => { D.error = text; redraw(); return null; };
+    if (!f.design_id) return stop("Choose the design first.");
+    if (!f.kind) return stop("Choose Survey, Meeting or Other.");
+    const note = f.note.trim();
+    if (f.kind === "other" && note.length < 2) return stop("\"Other\" needs a few words saying what it was.");
+    if (!needLength) return { note };
+    if (!f.day || f.day > today()) return stop("Give the date it was on. It cannot be in the future.");
+    const hours = f.hours === "" ? 0 : Number(f.hours), minutes = f.minutes === "" ? 0 : Number(f.minutes);
+    const total = Math.round(hours * 60 + minutes);
+    if (!Number.isFinite(total) || hours < 0 || minutes < 0 || total < 1) return stop("Say how long it took, in hours and minutes.");
+    if (total > 1440) return stop("That is more than a whole day. Check the hours.");
+    return { note, total };
+  }
+
+  function startTimeClock() {
+    const f = D.tform, v = timeInput(f, false);
+    if (!v) return;
+    run(async () => { await api.directorTimeStart(f.design_id, f.kind, v.note); D.tform = blankForm(); });
+  }
+
+  function addTime() {
+    const f = D.tform, v = timeInput(f, true);
+    if (!v) return;
+    run(async () => { await api.directorTimeAdd(f.design_id, f.kind, v.note, f.day, v.total); D.tform = blankForm(); });
+  }
+
+  function saveTime() {
+    const f = D.tedit, v = timeInput(f, true);
+    if (!v) return;
+    run(async () => { await api.directorTimeChange(f.id, f.design_id, f.kind, v.note, f.day, v.total); D.tedit = null; });
+  }
+
+  function removeTime() {
+    const f = D.tedit;
+    if (!window.confirm("Delete this time? It cannot be brought back.")) return;
+    run(async () => { await api.directorTimeDelete(f.id); D.tedit = null; });
+  }
+
+  function startTimeEdit(t) {
+    const mins = Math.round(t.seconds / 60);
+    D.tedit = { id: t.id, design_id: t.design_id, kind: t.kind, note: t.note || "", day: t.day,
+                hours: String(Math.floor(mins / 60)), minutes: String(mins % 60) };
+    D.error = "";
+    redraw();
+  }
+
+  const designOptions = (chosen) => [
+    h("option", { value: "", selected: !chosen }, "Choose a design..."),
+    D.designs.filter((d) => d.state === "open" || d.crm_active || d.design_id === chosen)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((d) => h("option", { value: d.design_id, selected: d.design_id === chosen }, d.name + (d.state === "open" ? "" : " (finished)")))];
+
+  // A directors' clock that is running shows above the tabs, whichever tab is open.
+  function runningBar() {
+    const mine = me() ? me().id : null;
+    const going = D.time.filter((t) => t.seconds === null);
+    if (!going.length) return null;
+    return going.map((t) => h("section", { class: "card wide strip running-bar" },
+      h("div", { class: "state" }, h("span", { class: "dot go" }),
+        h("span", {}, h("b", {}, t.person_id === mine ? "Your directors' clock is running. " : timeWho(t) + "'s directors' clock is running. "),
+          TIME_LABEL[t.kind] + (t.note ? ": " + t.note : "") + " on " + timeDesign(t) + " since " + hhmm(t.started_at) + ".")),
+      t.person_id === mine
+        ? h("button", { class: "btn on", type: "button", onclick: () => run(async () => { await api.directorTimeStop(); }) }, "Stop")
+        : null));
+  }
+
+  function timeEditForm() {
+    const f = D.tedit;
+    const set = (key) => (ev) => { f[key] = ev.target.value; };
+    return h("tr", { class: "edit-row" }, h("td", { colspan: "6" },
+      h("form", { class: "edit six", onsubmit: (ev) => { ev.preventDefault(); saveTime(); } },
+        h("label", {}, "Design", h("select", { onchange: set("design_id") }, designOptions(f.design_id))),
+        h("label", {}, "What",
+          h("select", { onchange: (ev) => { f.kind = ev.target.value; } }, TIME_KINDS.map(([k, label]) => h("option", { value: k, selected: k === f.kind }, label)))),
+        h("label", {}, "Note", h("input", { type: "text", maxlength: "120", value: f.note, oninput: set("note") })),
+        h("label", {}, "Date", h("input", { type: "date", value: f.day, max: today(), onchange: set("day") })),
+        h("label", {}, "Hours", h("input", { type: "number", min: "0", max: "24", step: "1", inputmode: "numeric", value: f.hours, oninput: set("hours") })),
+        h("label", {}, "Minutes", h("input", { type: "number", min: "0", max: "59", step: "1", inputmode: "numeric", value: f.minutes, oninput: set("minutes") })),
+        h("div", { class: "modal-buttons" },
+          h("button", { class: "btn on", type: "submit" }, "Save the change"),
+          h("button", { class: "btn plain", type: "button", onclick: removeTime }, "Delete this time"),
+          h("button", { class: "btn plain", type: "button", onclick: () => { D.tedit = null; D.error = ""; redraw(); } }, "Cancel")))));
+  }
+
+  function timeTab() {
+    if (!D.tform) D.tform = blankForm();
+    const f = D.tform;
+    const set = (key) => (ev) => { f[key] = ev.target.value; };
+    const mine = me() ? me().id : null;
+    const running = D.time.some((t) => t.seconds === null && t.person_id === mine);
+
+    return h("div", {},
+      h("section", { class: "card wide" },
+        h("h2", {}, "Add directors' time"),
+        h("p", { class: "hint" }, "Your own time on a design: going to the survey, client meetings. It shows in the Directors column on the Designs tab. It never comes off the design's hours."),
+        h("div", { class: "step" }, h("span", { class: "num" }, "1"), h("b", {}, "Which design")),
+        h("select", { "aria-label": "Which design", onchange: set("design_id") }, designOptions(f.design_id)),
+        h("div", { class: "step" }, h("span", { class: "num" }, "2"), h("b", {}, "What it was")),
+        h("div", { class: "kinds" }, TIME_KINDS.map(([k, label]) =>
+          h("button", { class: "btn" + (f.kind === k ? " on" : ""), type: "button", "aria-pressed": f.kind === k ? "true" : "false",
+                        onclick: () => { f.kind = k; D.error = ""; redraw(); } }, label))),
+        f.kind === "other"
+          ? h("input", { class: "time-note", type: "text", maxlength: "120", placeholder: "What was it? A few words.", "aria-label": "What it was", value: f.note, oninput: set("note") })
+          : null,
+        h("div", { class: "step" }, h("span", { class: "num" }, "3"), h("b", {}, "Now, or already done")),
+        h("div", { class: "time-ways" },
+          h("div", { class: "time-way" },
+            h("button", { class: "btn on", type: "button", onclick: startTimeClock }, "Start a clock now"),
+            h("p", { class: "hint" }, running ? "Your clock that is running now will be stopped first." : "Press Stop when you are done. Works on your phone.")),
+          h("div", { class: "time-way" },
+            h("div", { class: "time-typed" },
+              h("label", {}, "Date", h("input", { type: "date", value: f.day, max: today(), onchange: set("day") })),
+              h("label", {}, "Hours", h("input", { type: "number", min: "0", max: "24", step: "1", inputmode: "numeric", placeholder: "0", value: f.hours, oninput: set("hours") })),
+              h("label", {}, "Minutes", h("input", { type: "number", min: "0", max: "59", step: "1", inputmode: "numeric", placeholder: "0", value: f.minutes, oninput: set("minutes") })),
+              h("button", { class: "btn", type: "button", onclick: addTime }, "Add time already done"))))),
+      h("section", { class: "card wide" },
+        h("h2", {}, "Directors' time so far"),
+        D.time.length ? h("table", { class: "grid" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Who"), h("th", {}, "Design"), h("th", {}, "What"),
+                                  h("th", { class: "num-col" }, "How long"), h("th", {}, ""))),
+          h("tbody", {}, D.time.map((t) => {
+            const going = t.seconds === null;
+            const row = h("tr", {},
+              h("td", { class: "nowrap" }, shortDate(t.day)),
+              h("td", {}, timeWho(t)),
+              h("td", {}, h("b", {}, timeDesign(t))),
+              h("td", {}, TIME_LABEL[t.kind] + (t.note ? ": " + t.note : ""),
+                t.left_running ? [" ", h("span", { class: "cell over" }, "clock left running, stopped at midnight: change the length")] : null,
+                !going && !t.left_running && t.how === "typed" ? [" ", h("span", { class: "mark" }, "typed in afterwards")] : null),
+              h("td", { class: "num-col" }, going ? "running since " + hhmm(t.started_at) : hoursText(lengthOf(t))),
+              h("td", { class: "num-col" }, going ? null
+                : h("button", { class: "btn small plain", type: "button", onclick: () => startTimeEdit(t) }, "Change")));
+            return D.tedit && D.tedit.id === t.id ? [row, timeEditForm()] : row;
+          }))) : h("p", { class: "hint" }, "None yet.")));
+  }
+
   // ---------------------------------------------------------------- the page
 
   function page() {
@@ -382,10 +562,11 @@ window.makeDirectorsPage = function (ctx) {
     return h("div", { class: "page directors" },
       header(),
       D.ready ? glance() : null,
-      h("div", { class: "tabs", role: "tablist" }, tab("designs", "Designs"), tab("people", "People"), tab("entries", "Entries")),
+      D.ready ? runningBar() : null,
+      h("div", { class: "tabs", role: "tablist" }, tab("designs", "Designs"), tab("people", "People"), tab("entries", "Entries"), tab("time", "Directors' time")),
       D.error ? h("p", { class: "error", role: "alert" }, D.error) : null,
       !D.ready ? h("p", { class: "loading" }, "Loading...")
-        : D.tab === "designs" ? designsTab() : D.tab === "people" ? peopleTab() : entriesTab());
+        : D.tab === "designs" ? designsTab() : D.tab === "people" ? peopleTab() : D.tab === "time" ? timeTab() : entriesTab());
   }
 
   return { open, page };

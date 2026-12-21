@@ -1341,7 +1341,7 @@
 
   const directors = window.makeDirectorsPage({
     api, h, hoursText, hhmm, dayName, londonDate, londonMs, typedTime, LABEL, REASON, OFF_REASONS, DESIGN_KINDS, OTHER_KINDS, now,
-    redraw: () => render(), header: () => pageHeader(false),
+    redraw: () => render(), header: () => pageHeader(false), me: () => S.person,
   });
 
   function toggleView() {

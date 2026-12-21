@@ -130,6 +130,33 @@ window.makeApi = function (cfg) {
       return check(await client.rpc("director_designs"));
     },
 
+    // Directors' own time on a design (the survey, meetings). Kept apart from everyone's clock.
+    async directorTime() {
+      return check(await client.from("director_time")
+        .select("id, person_id, design_id, kind, note, day, started_at, seconds, how, left_running, design:designs(name), person:people!director_time_person_id_fkey(name)")
+        .order("day", { ascending: false }).order("created_at", { ascending: false }).limit(200));
+    },
+
+    async directorTimeStart(designId, kind, note) {
+      return check(await client.rpc("director_time_start", { p_design: designId, p_kind: kind, p_note: note || null }));
+    },
+
+    async directorTimeStop() {
+      return check(await client.rpc("director_time_stop"));
+    },
+
+    async directorTimeAdd(designId, kind, note, day, minutes) {
+      return check(await client.rpc("director_time_add", { p_design: designId, p_kind: kind, p_note: note || null, p_day: day, p_minutes: minutes }));
+    },
+
+    async directorTimeChange(id, designId, kind, note, day, minutes) {
+      return check(await client.rpc("director_time_change", { p_id: id, p_design: designId, p_kind: kind, p_note: note || null, p_day: day, p_minutes: minutes }));
+    },
+
+    async directorTimeDelete(id) {
+      return check(await client.rpc("director_time_delete", { p_id: id }));
+    },
+
     async directorPeople(from, to) {
       return check(await client.rpc("director_people", { p_from: from, p_to: to }));
     },

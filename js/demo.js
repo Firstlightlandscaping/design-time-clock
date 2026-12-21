@@ -7,7 +7,7 @@
 //   ?demo=morning    yesterday was left open (last clock stopped at 15:48)
 //   ?demo=left       yesterday a clock was left running and was stopped at 16:30
 //   ?demo=stopped    today, the clock has just been stopped at 16:30
-//   ?demo=director   logged in as a director, to see the directors' page
+//   ?demo=director   logged in as a director, to see the directors' page (also the Directors' time tab)
 //   ?demo=missed     set hours of 8 a day; the last two working days have no clock at all
 //   ?demo=short      set hours of 8 a day; today started three hours ago, so finishing now is short
 window.makeDemoApi = function (scenario) {
@@ -17,6 +17,8 @@ window.makeDemoApi = function (scenario) {
   let dayHours = null;                        // the demo person's set hours; null = none (no "missed", no "short")
   const daysOff = [];                         // { person_id, day, reason, note, said_by }
   const waitingOff = new Set();               // the directors' demo: days already answered there
+  const directorTime = [];                    // directors' own time on a design; never part of its hours
+  let timeSeq = 0;
   const designs = [
     { id: "d1", name: "Example garden, Ashby Road", design_by: "Demo designer", hours_quoted: 17, state: "open" },
     { id: "d2", name: "Example garden, Birch Lane", design_by: "Demo designer", hours_quoted: 10.5, state: "open" },
@@ -94,6 +96,10 @@ window.makeDemoApi = function (scenario) {
   } else if (scenario === "director") {
     me.is_director = true;
     me.name = "Demo director";
+    const typed = (design_id, kind, note, back, hours, who) => ({ id: "t" + (++timeSeq), n: timeSeq, person_id: who || me.id, design_id, kind, note,
+      day: daysBack(back), started_at: null, seconds: hours * hour, how: "typed", left_running: false });
+    directorTime.push(typed("d1", "survey", null, 48, 2.5), typed("d1", "meeting", null, 20, 1, "p9"), typed("d3", "survey", null, 120, 3),
+      { ...typed("d3", "meeting", null, 6, 14.5), how: "clocked", left_running: true, started_at: iso(Date.now() - 6 * 24 * hour * 1000) });
     const n = Date.now(), d = addDay(todayDate(), n - 200 * minute);
     addEntry(d, null, "general_admin", n - 200 * minute, n - 150 * minute);
     addEntry(d, "d1", "concept", n - 150 * minute, n - 60 * minute);
@@ -345,8 +351,54 @@ window.makeDemoApi = function (scenario) {
       return daysOff.filter((o) => o.day === date && (!personId || o.person_id === personId)).map((o) => ({ ...o }));
     },
 
+    async directorTime() {
+      if (!me.is_director) throw new Error("Directors only");
+      const name = (id) => (designs.find((g) => g.id === id) || { name: "A design" }).name;
+      return directorTime.slice().sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : b.n - a.n))
+        .map((t) => ({ ...t, design: { name: name(t.design_id) }, person: { name: t.person_id === me.id ? me.name : "Other director" } }));
+    },
+
+    async directorTimeStart(designId, kind, note) {
+      if (!me.is_director) throw new Error("Directors only");
+      if (kind === "other" && (note || "").trim().length < 2) throw new Error("\"Other\" needs a few words saying what it was");
+      const n = Date.now();
+      for (const t of directorTime) if (t.seconds === null && t.person_id === me.id) t.seconds = Math.max(1, Math.floor((n - Date.parse(t.started_at)) / 1000));
+      const r = running();
+      if (r) r.ended_at = iso(n);
+      directorTime.push({ id: "t" + (++timeSeq), n: timeSeq, person_id: me.id, design_id: designId, kind, note: (note || "").trim() || null,
+                          day: todayDate(), started_at: iso(n), seconds: null, how: "clocked", left_running: false });
+    },
+
+    async directorTimeStop() {
+      const t = directorTime.find((x) => x.seconds === null && x.person_id === me.id);
+      if (!t) throw new Error("There is no clock running");
+      t.seconds = Math.max(1, Math.floor((Date.now() - Date.parse(t.started_at)) / 1000));
+    },
+
+    async directorTimeAdd(designId, kind, note, day, minutes) {
+      if (!me.is_director) throw new Error("Directors only");
+      if (day > todayDate()) throw new Error("The date cannot be in the future");
+      directorTime.push({ id: "t" + (++timeSeq), n: timeSeq, person_id: me.id, design_id: designId, kind, note: (note || "").trim() || null,
+                          day, started_at: null, seconds: minutes * 60, how: "typed", left_running: false });
+    },
+
+    async directorTimeChange(id, designId, kind, note, day, minutes) {
+      const t = directorTime.find((x) => x.id === id);
+      if (!t) throw new Error("That entry is not there any more");
+      Object.assign(t, { design_id: designId, kind, note: (note || "").trim() || null, day, seconds: minutes * 60, left_running: false });
+    },
+
+    async directorTimeDelete(id) {
+      const i = directorTime.findIndex((x) => x.id === id);
+      if (i < 0) throw new Error("That entry is not there any more");
+      directorTime.splice(i, 1);
+    },
+
     async directorDesigns() {
       if (!me.is_director) throw new Error("Directors only");
+      const dirSecs = (id) => directorTime.filter((t) => t.design_id === id)
+        .reduce((sum, t) => sum + (t.seconds === null ? Math.floor((Date.now() - Date.parse(t.started_at)) / 1000) : t.seconds), 0);
+      const survey = { d1: daysBack(48), d2: daysBack(9), d3: daysBack(120), d4: daysBack(0), d6: daysBack(75) };
       const worked = Object.fromEntries((await this.totals()).map((t) => [t.design_id, t.worked_seconds]));
       const amend = { d1: 1.5 * hour, d3: 6 * hour, d6: 2 * hour };
       const month = (back) => { const t = new Date(); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() - back); return t.toISOString().slice(0, 10); };
@@ -354,11 +406,14 @@ window.makeDemoApi = function (scenario) {
         design_id: g.id, name: g.name, design_by: g.design_by, hours_quoted: g.hours_quoted, state: g.state, crm_active: true,
         finished_on: g.state === "open" ? null : month(0), worked_seconds: worked[g.id] || 0,
         amendments_seconds: amend[g.id] || 0, unconfirmed_seconds: g.id === "d2" ? 3.3 * hour : 0,
+        survey_date: survey[g.id] || null, directors_seconds: dirSecs(g.id),
       }));
       rows.push({ design_id: "d7", name: "Example garden, Gorse Hill", design_by: "Demo designer", hours_quoted: 19, state: "finished",
-                  crm_active: false, finished_on: month(1), worked_seconds: 26.7 * hour, amendments_seconds: 9 * hour, unconfirmed_seconds: 0 });
+                  crm_active: false, finished_on: month(1), worked_seconds: 26.7 * hour, amendments_seconds: 9 * hour, unconfirmed_seconds: 0,
+                  survey_date: daysBack(150), directors_seconds: 4 * hour });
       rows.push({ design_id: "d8", name: "Example garden, Hazel Bank", design_by: "Someone else", hours_quoted: 22, state: "stopped",
-                  crm_active: false, finished_on: month(1), worked_seconds: 20.25 * hour, amendments_seconds: 0, unconfirmed_seconds: 0 });
+                  crm_active: false, finished_on: month(1), worked_seconds: 20.25 * hour, amendments_seconds: 0, unconfirmed_seconds: 0,
+                  survey_date: null, directors_seconds: 0 });
       return rows;
     },
 

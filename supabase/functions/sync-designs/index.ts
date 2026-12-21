@@ -23,6 +23,7 @@ const F = {
   list: "fldqEdoSsR6whYUXd",
   fee: "fld9W756y7QIlvWmx",
   designBy: "fldLhfftYdGyuc8VE",
+  survey: "fld8IBzsU4teDxTpq",     // "Survey Date": the day a design is taken to have started (Neal, 21/12/26)
 };
 
 const DESIGN_COLUMNS = new Set([
@@ -42,6 +43,14 @@ type Existing = { crm_card_id: string; state: string; finished_on: string | null
 
 function londonToday(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
+}
+
+// The London date of a date-and-time from the CRM, or nothing if the card has none.
+function londonDateOf(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  const t = new Date(value);
+  if (Number.isNaN(t.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(t);
 }
 
 async function readCards(token: string): Promise<Card[]> {
@@ -130,6 +139,7 @@ Deno.serve(async (req) => {
         name: ((f[F.name] as string | undefined) ?? "").trim() || "(no name on the card)",
         design_by: (f[F.designBy] as string | undefined) ?? null,
         fee_ex_vat: fee,
+        survey_date: londonDateOf(f[F.survey]),
         crm_list: list || null,
         crm_active: active,
         state,
