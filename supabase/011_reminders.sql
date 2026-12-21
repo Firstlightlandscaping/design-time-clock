@@ -223,7 +223,9 @@ begin
   where r.sent_at is null and r.created_at > now() - interval '3 hours'
     and exists (select 1 from public.push_subscriptions s where s.person_id = r.person_id);
 
-  if n > 0 then
+  -- The sender is also woken while there is no key pair yet: it makes one the first time it runs, and
+  -- no browser can sign up without it. So nothing has to be done by hand, in any order, after this file.
+  if n > 0 or not exists (select 1 from public.push_key) then
     perform net.http_post(
       url     := 'https://qtcoqtwrljioghvgbuzy.supabase.co/functions/v1/send-reminders',
       headers := jsonb_build_object(
