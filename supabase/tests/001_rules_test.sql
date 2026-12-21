@@ -129,9 +129,11 @@ select rules_test.try('14 A adds a "clocked" entry in the past', 'refused',
 select rules_test.try('15 A fills in "Other" with no note', 'refused',
   $q$insert into public.entries (person_id, day_id, kind, started_at, ended_at, how)
      values (rules_test.id('a'), rules_test.id('day_a'), 'other', now() - interval '110 minutes', now() - interval '100 minutes', 'filled_in_after')$q$);
+-- the break fills everything between her first entry and the clock she has just started: since 010
+-- the database itself refuses to close a day that has time with no clock (step 24)
 select rules_test.try('16 A fills in a break afterwards', 'allowed, 1 row(s)',
   $q$insert into public.entries (person_id, day_id, kind, started_at, ended_at, how)
-     values (rules_test.id('a'), rules_test.id('day_a'), 'break', now() - interval '110 minutes', now() - interval '100 minutes', 'filled_in_after')$q$);
+     values (rules_test.id('a'), rules_test.id('day_a'), 'break', now() - interval '2 hours', now(), 'filled_in_after')$q$);
 select rules_test.try('17 A fills in time that overlaps', 'refused',
   $q$insert into public.entries (person_id, day_id, kind, started_at, ended_at, how)
      values (rules_test.id('a'), rules_test.id('day_a'), 'break', now() - interval '150 minutes', now() - interval '130 minutes', 'filled_in_after')$q$);
