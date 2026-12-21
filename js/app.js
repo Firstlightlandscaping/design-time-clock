@@ -122,6 +122,7 @@
     offline: false,
     pip: null,
     nudgedFor: null,
+    nudge: null,
   };
 
   const now = () => Date.now() + S.offset;
@@ -665,10 +666,16 @@
       if (S.nudgedFor !== key) {
         S.nudgedFor = key;
         try {
-          new Notification("No clock running", { body: "Nothing has been on the clock for " + NUDGE_MINUTES + " minutes." });
+          // stays on screen until it is clicked or a clock is started; clicking it brings the page forward
+          const n = new Notification("No clock running", {
+            body: "Nothing has been on the clock for " + NUDGE_MINUTES + " minutes. Click here to open the clock.",
+            requireInteraction: true, tag: "design-clock-idle" });
+          n.onclick = () => { window.focus(); n.close(); };
+          S.nudge = n;
         } catch (e) { /* notifications not available here */ }
       }
     }
+    if (!late && S.nudge) { try { S.nudge.close(); } catch (e) { /* already gone */ } S.nudge = null; }
   }
 
   // ---------------------------------------------------------------- drawing the screens
