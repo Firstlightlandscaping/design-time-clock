@@ -61,8 +61,10 @@ select set_config('rules_test.dir', (select id::text from public.people where is
 with x as (insert into public.designs (crm_card_id, name, fee_ex_vat) values ('TEST-RULES', 'Test design', 900) returning id)
 select set_config('rules_test.design', id::text, true) from x;
 
+-- A's day starts where her first clock does (3 hours ago): since 010 the time between the start of
+-- a day and its first clock counts as time with no clock.
 with x as (insert into public.days (person_id, day, started_at)
-           values (rules_test.id('a'), public.london_today(), now() - interval '4 hours') returning id)
+           values (rules_test.id('a'), public.london_today(), now() - interval '3 hours') returning id)
 select set_config('rules_test.day_a', id::text, true) from x;
 
 with x as (insert into public.days (person_id, day, started_at)

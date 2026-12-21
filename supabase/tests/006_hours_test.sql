@@ -217,7 +217,7 @@ select clock_test.rows('45 A reads the list of browsers', 'refused', 'select 1 f
 select clock_test.rows('46 A reads the list of reminders', 'refused', 'select 1 from public.reminders');
 select clock_test.rows('47 A asks what is due', 'refused', 'select * from public.reminders_due(now())');
 select clock_test.rows('48 A runs the timer''s job', 'refused', 'select public.reminders_tick()');
-select clock_test.rows('49 A asks for the key pair', 'refused', 'select public.push_keys()');
+select clock_test.val('49 A asks for the key pair', 'refused', 'select public.push_keys()::text');
 select clock_test.rows('50 A asks for what is waiting to be sent', 'refused', 'select * from public.reminders_to_send()');
 select clock_test.rows('51 A may ask for the public half of the key', '1 row(s)', 'select public.push_public_key()');
 
