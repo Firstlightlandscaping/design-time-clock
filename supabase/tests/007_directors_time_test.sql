@@ -91,8 +91,13 @@ select dtime_test.rows('07 a date in the future', 'refused: The date cannot be i
   $q$select * from public.director_time_add(dtime_test.id('design'), 'survey', null, public.london_today() + 1, 60)$q$);
 select dtime_test.rows('08 no length', 'refused: Say how long it took',
   $q$select * from public.director_time_add(dtime_test.id('design'), 'survey', null, public.london_today(), 0)$q$);
-select dtime_test.rows('09 a kind that is not on the list', 'refused: Choose Survey, Meeting or Other',
+select dtime_test.rows('09 a kind that is not on the list', 'refused: Choose Survey, Meeting, Concept costings or Other',
   $q$select * from public.director_time_add(dtime_test.id('design'), 'concept', null, public.london_today(), 60)$q$);
+select dtime_test.val('09b an hour of concept costings yesterday', '3600, concept_costings',
+  $q$with x as (select * from public.director_time_add(dtime_test.id('design'), 'concept_costings', null, public.london_today() - 1, 60))
+     select seconds || ', ' || kind from x$q$);
+select dtime_test.rows('09c taken away again', '1 row(s)',
+  $q$select public.director_time_delete((select id from public.director_time where kind = 'concept_costings'))$q$);
 select dtime_test.rows('10 no design', 'refused: Choose a design first',
   $q$select * from public.director_time_add(null, 'survey', null, public.london_today(), 60)$q$);
 select dtime_test.val('11 a 90-minute survey three days ago, typed in', '5400, typed',

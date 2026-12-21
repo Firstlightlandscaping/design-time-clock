@@ -10,6 +10,7 @@
 --    of its own: it is never in "worked" or "left", never in a person's day or week, never in the
 --    payslip check, and nothing in 009 (what the Finance base reads) touches it.
 --    It can be typed in afterwards (a date and how long) or run as a clock.
+--    What it was: Survey, Meeting, Concept costings (Neal's three, 21/12/26) or Other.
 --    Only a director can see it or write it.
 
 alter table public.designs add column if not exists survey_date date;
@@ -18,7 +19,7 @@ create table if not exists public.director_time (
   id            uuid primary key default gen_random_uuid(),
   person_id     uuid not null references public.people (id),
   design_id     uuid not null references public.designs (id),
-  kind          text not null check (kind in ('survey', 'meeting', 'other')),
+  kind          text not null,
   note          text,
   day           date not null,
   started_at    timestamptz,                 -- only when it was run as a clock
@@ -31,6 +32,10 @@ create table if not exists public.director_time (
   constraint director_time_other_says_what check (kind <> 'other' or length(btrim(coalesce(note, ''))) >= 2),
   constraint director_time_running_is_a_clock check (seconds is not null or (how = 'clocked' and started_at is not null))
 );
+
+alter table public.director_time drop constraint if exists director_time_kind_check;
+alter table public.director_time add constraint director_time_kind_check
+  check (kind in ('survey', 'meeting', 'concept_costings', 'other'));
 
 -- one clock at a time for each director
 create unique index if not exists director_time_one_running on public.director_time (person_id) where seconds is null;
@@ -56,8 +61,8 @@ begin
   if not exists (select 1 from public.designs g where g.id = p_design) then
     raise exception 'Choose a design first';
   end if;
-  if p_kind is null or p_kind not in ('survey', 'meeting', 'other') then
-    raise exception 'Choose Survey, Meeting or Other';
+  if p_kind is null or p_kind not in ('survey', 'meeting', 'concept_costings', 'other') then
+    raise exception 'Choose Survey, Meeting, Concept costings or Other';
   end if;
   if p_kind = 'other' and length(btrim(coalesce(p_note, ''))) < 2 then
     raise exception '"Other" needs a few words saying what it was';

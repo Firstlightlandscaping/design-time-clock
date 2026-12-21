@@ -15,7 +15,7 @@ window.makeDirectorsPage = function (ctx) {
   const shortYearFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
 
   // Directors' own time on a design. Never part of the design's hours.
-  const TIME_KINDS = [["survey", "Survey"], ["meeting", "Meeting"], ["other", "Other"]];
+  const TIME_KINDS = [["survey", "Survey"], ["meeting", "Meeting"], ["concept_costings", "Concept costings"], ["other", "Other"]];
   const TIME_LABEL = Object.fromEntries(TIME_KINDS);
 
   function addDays(date, n) {
@@ -420,7 +420,7 @@ window.makeDirectorsPage = function (ctx) {
   function timeInput(f, needLength) {
     const stop = (text) => { D.error = text; redraw(); return null; };
     if (!f.design_id) return stop("Choose the design first.");
-    if (!f.kind) return stop("Choose Survey, Meeting or Other.");
+    if (!f.kind) return stop("Choose what it was: Survey, Meeting, Concept costings or Other.");
     const note = f.note.trim();
     if (f.kind === "other" && note.length < 2) return stop("\"Other\" needs a few words saying what it was.");
     if (!needLength) return { note };
@@ -512,11 +512,11 @@ window.makeDirectorsPage = function (ctx) {
     return h("div", {},
       h("section", { class: "card wide" },
         h("h2", {}, "Add directors' time"),
-        h("p", { class: "hint" }, "Your own time on a design: going to the survey, client meetings. It shows in the Directors column on the Designs tab. It never comes off the design's hours."),
+        h("p", { class: "hint" }, "Your own time on a design: going to the survey, client meetings, the concept costings. It shows in the Directors column on the Designs tab. It never comes off the design's hours."),
         h("div", { class: "step" }, h("span", { class: "num" }, "1"), h("b", {}, "Which design")),
         h("select", { "aria-label": "Which design", onchange: set("design_id") }, designOptions(f.design_id)),
         h("div", { class: "step" }, h("span", { class: "num" }, "2"), h("b", {}, "What it was")),
-        h("div", { class: "kinds" }, TIME_KINDS.map(([k, label]) =>
+        h("div", { class: "kinds four" }, TIME_KINDS.map(([k, label]) =>
           h("button", { class: "btn" + (f.kind === k ? " on" : ""), type: "button", "aria-pressed": f.kind === k ? "true" : "false",
                         onclick: () => { f.kind = k; D.error = ""; redraw(); } }, label))),
         f.kind === "other"
