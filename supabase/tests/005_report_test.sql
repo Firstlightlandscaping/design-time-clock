@@ -6,6 +6,11 @@
 
 create schema clock_test;
 
+-- The set hours (010) have their own test (006). They are switched off while this one runs, and
+-- put back at the end (or by the roll-back, if anything here fails).
+create table clock_test.hours as select id, work_days, day_hours, usual_start, hours_from from public.people;
+update public.people set work_days = null, day_hours = null, usual_start = null, hours_from = null;
+
 create function clock_test.note(test text, expected text, got text) returns void language plpgsql as $$
 begin
   perform set_config('clock_test.out',
@@ -176,6 +181,9 @@ delete from public.report_readers where note = 'TEST';
 delete from public.entries where day_id = clock_test.id('a_day');
 delete from public.days where id = clock_test.id('a_day');
 delete from public.designs where crm_card_id = 'TEST-REP';
+update public.people p
+set work_days = h.work_days, day_hours = h.day_hours, usual_start = h.usual_start, hours_from = h.hours_from
+from clock_test.hours h where h.id = p.id;
 drop schema clock_test cascade;
 
 select split_part(l, ' | ', 1) as test,

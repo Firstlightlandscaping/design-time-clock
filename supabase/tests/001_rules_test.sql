@@ -4,6 +4,11 @@
 
 create schema rules_test;
 
+-- The set hours (010) have their own test (006). They are switched off while this one runs, and
+-- put back at the end (or by the roll-back, if anything here fails).
+create table rules_test.hours as select id, work_days, day_hours, usual_start, hours_from from public.people;
+update public.people set work_days = null, day_hours = null, usual_start = null, hours_from = null;
+
 create function rules_test.note(test text, expected text, got text) returns void language plpgsql as $$
 begin
   perform set_config('rules_test.out',
@@ -180,6 +185,9 @@ delete from public.entries
 delete from public.days
   where id in (rules_test.id('day_a'), rules_test.id('day_b'), rules_test.id('day_a_closed'));
 delete from public.designs where id = rules_test.id('design');
+update public.people p
+set work_days = h.work_days, day_hours = h.day_hours, usual_start = h.usual_start, hours_from = h.hours_from
+from rules_test.hours h where h.id = p.id;
 drop schema rules_test cascade;
 
 select split_part(l, ' | ', 1) as test,
