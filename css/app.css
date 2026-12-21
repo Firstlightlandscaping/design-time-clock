@@ -286,3 +286,30 @@ select.narrow { width: auto; min-width: 11rem; padding: 0.5rem 0.6rem; font-size
 .edit select, .edit input[type="text"] { padding: 0.5rem 0.6rem; font-size: 1rem; }
 .edit .modal-buttons { grid-column: 1 / -1; margin-top: 0.2rem; }
 @media (max-width: 860px) { .edit { grid-template-columns: 1fr 1fr; } }
+
+/* ---------------------------------------------------------------- set hours: a missed day, a short day */
+
+.kinds.four { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 640px) { .kinds.four { grid-template-columns: repeat(2, 1fr); } }
+.modal-buttons.flat { margin-top: 0.2rem; }
+.check { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.9rem; font-weight: 500; cursor: pointer; }
+.check input { width: 1.3rem; height: 1.3rem; accent-color: var(--orange-deep); flex: none; }
+.morning .blocked, .modal .blocked { margin-bottom: 0.4rem; }
+
+/* ---------------------------------------------------------------- the directors' page: today at a glance */
+
+.strip h2 { margin-bottom: 0.5rem; }
+.strip h3 { margin-top: 1.3rem; }
+.strip td:first-child { width: 9rem; font-weight: 600; }
+.strip .state { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.strip .dot.stop { background: #B9B4AC; }
+.strip .cell.over, .strip .cell.near { display: inline-block; padding: 0.15rem 0.5rem; }
+.strip .btn { margin-left: 0.3rem; }
+.strip .waiting-buttons { white-space: nowrap; text-align: right; }
+@media (max-width: 640px) {
+  .strip td:first-child { width: 5.5rem; }
+  .strip .state { flex-wrap: nowrap; align-items: flex-start; }
+  .strip .state .dot { margin-top: 0.3rem; }
+  .strip .waiting-buttons { white-space: normal; }
+  .strip .waiting-buttons .btn { display: block; width: 100%; margin: 0 0 0.3rem; }
+}

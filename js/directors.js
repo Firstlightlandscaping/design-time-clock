@@ -1,9 +1,10 @@
-// The directors' page: three tabs. Designs (opens first), People, Entries.
+// The directors' page: "Today" at the top (who is on the clock, which days are not accounted for),
+// then three tabs. Designs (opens first), People, Entries.
 // Only a director's login gets any of this from the database; the page hiding the button is a
 // courtesy, not the lock (see supabase/001 and 008).
 window.makeDirectorsPage = function (ctx) {
   "use strict";
-  const { api, h, hoursText, hhmm, dayName, londonDate, typedTime, LABEL, DESIGN_KINDS, OTHER_KINDS, now, redraw, header } = ctx;
+  const { api, h, hoursText, hhmm, dayName, londonDate, londonMs, typedTime, LABEL, REASON, OFF_REASONS, DESIGN_KINDS, OTHER_KINDS, now, redraw, header } = ctx;
 
   const NEAR_SHARE = 0.15;          // "close to its hours", as on the designer's screen
   const FILLED_SHARE = 0.25;        // a quarter or more filled in afterwards stands out (Claude's number)
@@ -30,6 +31,8 @@ window.makeDirectorsPage = function (ctx) {
     date: null,
     person: "",
     days: [],
+    daysOff: [],            // "holiday", "sick"... said for the day shown on the Entries tab
+    glance: null,           // today at a glance: { people, waiting }
     edit: null,             // the entry being changed
     months: new Set(),      // finished months that are unfolded
     monthsSet: false,
@@ -39,17 +42,20 @@ window.makeDirectorsPage = function (ctx) {
 
   async function load() {
     D.error = "";
+    try { D.glance = await api.directorToday(); } catch (e) { D.glance = null; }
     try {
       if (D.tab === "designs") {
         D.designs = await api.directorDesigns();
       } else if (D.tab === "people") {
         D.people = await api.directorPeople(D.weekStart, addDays(D.weekStart, 6));
       } else {
-        const [designs, names, days] = await Promise.all([
-          D.designs.length ? D.designs : api.directorDesigns(), api.people(), api.dayEntries(D.date, D.person || null)]);
+        const [designs, names, days, daysOff] = await Promise.all([
+          D.designs.length ? D.designs : api.directorDesigns(), api.people(), api.dayEntries(D.date, D.person || null),
+          api.daysOff(D.date, D.person || null)]);
         D.designs = designs;
         D.names = names;
         D.days = days;
+        D.daysOff = daysOff;
       }
     } catch (e) {
       D.error = e.message || "Could not read that. Try again.";
@@ -82,6 +88,68 @@ window.makeDirectorsPage = function (ctx) {
     D.ready = false;
     redraw();
     run(async () => {});
+  }
+
+  // ---------------------------------------------------------------- Today at a glance
+
+  const NOT_STARTED_AFTER = 30 * 60 * 1000;   // "nothing on the clock" turns red this long after the usual start
+
+  function stateCell(p) {
+    const dot = (cls) => h("span", { class: "dot " + cls });
+    if (p.running) {
+      return h("div", { class: "state" }, dot("go"),
+        "On " + (p.running.design ? p.running.design + ", " : "") + LABEL[p.running.kind] +
+        (p.running.note ? ": " + p.running.note : "") + " since " + hhmm(p.running.started_at));
+    }
+    if (p.day && p.day.closed_at) {
+      return h("div", { class: "state" }, dot("stop"), "Finished at " + hhmm(p.day.finished_at) + ", " +
+        hoursText((Date.parse(p.day.finished_at) - Date.parse(p.day.started_at)) / 1000),
+        p.day.short_reason ? h("span", { class: "mark" }, "short day: " + REASON[p.day.short_reason] + (p.day.short_note ? ", " + p.day.short_note : "")) : null);
+    }
+    if (p.day) {
+      const since = p.last_stop || p.day.started_at;
+      return h("div", { class: "state" }, dot("stop"), h("span", { class: "cell near" }, "No clock running since " + hhmm(since)));
+    }
+    if (p.off) return h("div", { class: "state muted" }, dot("stop"), "Off today: " + REASON[p.off]);
+    if (p.expected === null) return h("div", { class: "state muted" }, dot("stop"), "Not a working day");
+    if (!p.used) return h("div", { class: "state muted" }, dot("stop"), "Has not used the clock yet");
+    const due = londonMs(today(), p.usual_start.slice(0, 5)) + NOT_STARTED_AFTER;
+    return now() >= due
+      ? h("div", { class: "state" }, dot("stop"), h("span", { class: "cell over" }, "Nothing on the clock today"))
+      : h("div", { class: "state muted" }, dot("stop"), "Not started yet");
+  }
+
+  function sayOff(w, reason) {
+    let note = null;
+    if (reason === "other") {
+      note = window.prompt("What was " + dayName(w.day) + " for " + w.name + "? A few words.");
+      if (note === null) return;
+      if (note.trim().length < 2) { D.error = "\"Other\" needs a few words saying what it was."; return redraw(); }
+    }
+    run(async () => { await api.directorDayOff(w.person_id, w.day, reason, note); });
+  }
+
+  function glance() {
+    const g = D.glance;
+    if (!g || (!g.people.length && !g.waiting.length)) return null;
+    return h("section", { class: "card wide strip" },
+      h("h2", {}, "Today, " + hhmm(now())),
+      g.people.length ? h("table", { class: "grid" }, h("tbody", {}, g.people.map((p) =>
+        h("tr", {}, h("td", {}, p.name), h("td", {}, stateCell(p)))))) : null,
+      g.waiting.length ? [
+        h("h3", {}, "Earlier days not accounted for"),
+        h("table", { class: "grid" }, h("tbody", {}, g.waiting.map((w) =>
+          h("tr", {},
+            h("td", {}, w.name),
+            h("td", {}, dayName(w.day) + ". ", w.what === "no_clock"
+              ? h("span", { class: "cell over" }, "No clock and no reason")
+              : h("span", { class: "cell near" }, "Day not finished")),
+            h("td", { class: "waiting-buttons" }, w.what === "no_clock"
+              ? OFF_REASONS.map(([key, label]) =>
+                  h("button", { class: "btn small plain", type: "button", onclick: () => sayOff(w, key) }, label))
+              : null))))),
+        h("p", { class: "hint" }, "Each person is asked about these before they can start a clock. Press Holiday, Sick or Other only if you already know the answer."),
+      ] : null);
   }
 
   // ---------------------------------------------------------------- Designs
@@ -253,7 +321,9 @@ window.makeDirectorsPage = function (ctx) {
   function dayBlock(day) {
     const list = day.entries.slice().sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
     const state = day.closed_at ? "Finished at " + hhmm(day.finished_at) : day.day < today() ? "Left open" : "Still open";
-    const flags = [day.closed_next_day ? "closed the next day" : null, day.clock_left_running ? "clock left running" : null].filter(Boolean);
+    const flags = [day.closed_next_day ? "closed the next day" : null, day.clock_left_running ? "clock left running" : null,
+      day.opened_after ? "no clock that day, filled in afterwards" : null,
+      day.short_reason ? "short day: " + REASON[day.short_reason] + (day.short_note ? ", " + day.short_note : "") : null].filter(Boolean);
     return h("section", { class: "card wide" },
       h("div", { class: "month-head" },
         h("b", {}, personName(day.person_id) + ". "), "Started " + hhmm(day.started_at) + ". " + state + ".",
@@ -273,6 +343,20 @@ window.makeDirectorsPage = function (ctx) {
       }))));
   }
 
+  function removeOff(o) {
+    if (!window.confirm("Take away \"" + REASON[o.reason] + "\" for " + personName(o.person_id) + " on " + dayName(o.day) +
+        "? They will be asked what the day was.")) return;
+    run(async () => { await api.directorDayOffRemove(o.person_id, o.day); });
+  }
+
+  function offBlock(o) {
+    return h("section", { class: "card wide" },
+      h("div", { class: "month-head" },
+        h("b", {}, personName(o.person_id) + ". "), "Not at work: " + REASON[o.reason] + (o.note ? ", " + o.note : "") + ".",
+        o.said_by !== o.person_id ? h("span", { class: "mark" }, "said by " + personName(o.said_by)) : null,
+        h("button", { class: "btn small plain", type: "button", onclick: () => removeOff(o) }, "Take this answer away")));
+  }
+
   function entriesTab() {
     const move = (n) => () => { D.date = addDays(D.date, n); go("entries"); };
     return h("div", {},
@@ -285,8 +369,9 @@ window.makeDirectorsPage = function (ctx) {
           h("option", { value: "", selected: !D.person }, "Everyone"),
           D.names.map((p) => h("option", { value: p.id, selected: p.id === D.person }, p.name)))),
       h("p", { class: "lead" }, dayName(D.date) + (D.date === today() ? " (today)" : "")),
+      D.daysOff.map(offBlock),
       D.days.length ? D.days.slice().sort((a, b) => personName(a.person_id).localeCompare(personName(b.person_id))).map(dayBlock)
-        : h("p", { class: "hint" }, "Nothing recorded on that day."));
+        : D.daysOff.length ? null : h("p", { class: "hint" }, "Nothing recorded on that day."));
   }
 
   // ---------------------------------------------------------------- the page
@@ -296,6 +381,7 @@ window.makeDirectorsPage = function (ctx) {
                                               "aria-selected": D.tab === key ? "true" : "false", onclick: () => go(key) }, label);
     return h("div", { class: "page directors" },
       header(),
+      D.ready ? glance() : null,
       h("div", { class: "tabs", role: "tablist" }, tab("designs", "Designs"), tab("people", "People"), tab("entries", "Entries")),
       D.error ? h("p", { class: "error", role: "alert" }, D.error) : null,
       !D.ready ? h("p", { class: "loading" }, "Loading...")

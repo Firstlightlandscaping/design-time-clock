@@ -8,10 +8,15 @@
 //   ?demo=left       yesterday a clock was left running and was stopped at 16:30
 //   ?demo=stopped    today, the clock has just been stopped at 16:30
 //   ?demo=director   logged in as a director, to see the directors' page
+//   ?demo=missed     set hours of 8 a day; the last two working days have no clock at all
+//   ?demo=short      set hours of 8 a day; today started three hours ago, so finishing now is short
 window.makeDemoApi = function (scenario) {
   const me = { id: "demo-person", name: "Demo designer", is_director: false, crm_names: ["Demo designer"] };
   const hour = 3600, minute = 60 * 1000;
-  const GAP_SECONDS = 600;
+  const GAP_SECONDS = 600, SHORT_SECONDS = 900;
+  let dayHours = null;                        // the demo person's set hours; null = none (no "missed", no "short")
+  const daysOff = [];                         // { person_id, day, reason, note, said_by }
+  const waitingOff = new Set();               // the directors' demo: days already answered there
   const designs = [
     { id: "d1", name: "Example garden, Ashby Road", design_by: "Demo designer", hours_quoted: 17, state: "open" },
     { id: "d2", name: "Example garden, Birch Lane", design_by: "Demo designer", hours_quoted: 10.5, state: "open" },
@@ -44,7 +49,8 @@ window.makeDemoApi = function (scenario) {
 
   function addDay(date, startMs) {
     const d = { id: "day" + nextId++, person_id: me.id, day: date, started_at: iso(startMs), finished_at: null,
-                closed_at: null, closed_next_day: false, clock_left_running: false, entries: [] };
+                closed_at: null, closed_next_day: false, clock_left_running: false, opened_after: false,
+                short_reason: null, short_note: null, entries: [] };
     days.push(d);
     return d;
   }
@@ -57,6 +63,21 @@ window.makeDemoApi = function (scenario) {
   }
 
   const yesterday = londonDate(Date.now() - 24 * hour * 1000);
+  const daysBack = (n) => londonDate(Date.now() - n * 24 * hour * 1000);
+  const weekday = (date) => { const g = new Date(date + "T12:00:00Z").getUTCDay(); return g >= 1 && g <= 5; };
+  // the demo person's working days are Monday to Friday
+  const expectedOn = (date) => (dayHours && weekday(date) ? dayHours * hour : null);
+  function missed() {
+    if (!dayHours || !days.length) return [];
+    const first = days.reduce((a, d) => (d.day < a ? d.day : a), days[0].day);
+    const out = [];
+    for (let n = 30; n >= 1; n--) {
+      const date = daysBack(n);
+      if (date > first && weekday(date) && !days.some((d) => d.day === date)
+          && !daysOff.some((o) => o.person_id === me.id && o.day === date)) out.push(date);
+    }
+    return out;
+  }
   if (scenario === "gap") {
     const n = Date.now(), d = addDay(todayDate(), n - 180 * minute);
     addEntry(d, "d1", "concept", n - 180 * minute, n - 120 * minute);
@@ -79,6 +100,20 @@ window.makeDemoApi = function (scenario) {
     addEntry(d, "d1", "amendments", n - 60 * minute, n - 30 * minute, { how: "filled_in_after" });
     d.finished_at = iso(n - 30 * minute);
     d.closed_at = iso(n - 30 * minute);
+  } else if (scenario === "missed") {
+    dayHours = 8;
+    // a finished day a few working days back, then nothing since
+    let n = 1, gone = 0;
+    while (gone < 3) { if (weekday(daysBack(n))) gone++; if (gone < 3) n++; }
+    const date = daysBack(n), d = addDay(date, at(date, "08:00"));
+    addEntry(d, "d1", "concept", at(date, "08:00"), at(date, "16:00"));
+    d.finished_at = iso(at(date, "16:00"));
+    d.closed_at = iso(at(date, "16:00"));
+  } else if (scenario === "short") {
+    dayHours = 8;
+    const n = Date.now(), d = addDay(todayDate(), n - 180 * minute);
+    addEntry(d, "d1", "concept", n - 180 * minute, n - 60 * minute);
+    addEntry(d, "d2", "amendments", n - 60 * minute, null);
   } else if (scenario === "stopped") {
     const n = Date.now(), d = addDay(todayDate(), n - 200 * minute);
     d.clock_left_running = true;
@@ -113,11 +148,14 @@ window.makeDemoApi = function (scenario) {
         now: iso(Date.now()),
         today: todayDate(),
         gap_seconds: GAP_SECONDS,
-        person: me,
+        short_seconds: SHORT_SECONDS,
+        person: { ...me, day_hours: dayHours },
+        expected_today: expectedOn(todayDate()),
+        missed: missed(),
         day: t ? { ...t, entries: undefined } : null,
         running: running(),
         entries: t ? t.entries.map((e) => ({ ...e })) : [],
-        stale: s ? { day: { ...s, entries: undefined }, entries: s.entries.map((e) => ({ ...e })) } : null,
+        stale: s ? { day: { ...s, entries: undefined }, expected: expectedOn(s.day), entries: s.entries.map((e) => ({ ...e })) } : null,
       };
     },
 
@@ -136,6 +174,7 @@ window.makeDemoApi = function (scenario) {
       checkKind(designId, kind, note);
       if (stale()) throw new Error("An earlier day was left open. Say when you finished it first");
       let t = today();
+      if (!t && missed().length) throw new Error("A working day has no clock. Say what it was first");
       if (t && t.closed_at) throw new Error("That day is closed. Only a director can change it");
       const nowIso = iso(Date.now());
       const r = running();
@@ -160,6 +199,7 @@ window.makeDemoApi = function (scenario) {
       const from = Date.parse(fromIso), to = Date.parse(toIso);
       if (!(to > from)) throw new Error("That stretch ends before it starts");
       if (to > Date.now() + 2 * minute) throw new Error("Time cannot be recorded in the future");
+      if (from < Date.parse(d.started_at) - minute) throw new Error("That is before your day started");
       if (d.entries.some((e) => from < endOf(e) && to > Date.parse(e.started_at))) {
         throw new Error("That overlaps time already on the clock");
       }
@@ -188,15 +228,20 @@ window.makeDemoApi = function (scenario) {
       const t = finished === null ? Date.now() : finished;
       const ends = list.map((e) => (e === pend ? pendEnd : e === live ? Date.now() : endOf(e)));
       const lastEnd = ends.length ? Math.max(...ends) : null;
-      if (lastEnd !== null) {
-        if (t < lastEnd - 1000) throw new Error("You had a clock running until " + hhmm(lastEnd));
-        let gapFrom = null;
-        for (let i = 1; i < list.length && gapFrom === null; i++) {
-          if (Date.parse(list[i].started_at) - ends[i - 1] > GAP_SECONDS * 1000) gapFrom = ends[i - 1];
-        }
-        if (gapFrom === null && t - lastEnd > GAP_SECONDS * 1000) gapFrom = lastEnd;
-        if (gapFrom !== null) throw new Error("There is time with no clock from " + hhmm(gapFrom) + ". Say what it was first");
+      const dayStart = Date.parse(d.started_at);
+      if (lastEnd !== null && t < lastEnd - 1000) throw new Error("You had a clock running until " + hhmm(lastEnd));
+      let gapFrom = null;
+      if (list.length && Date.parse(list[0].started_at) - dayStart > GAP_SECONDS * 1000) gapFrom = dayStart;
+      for (let i = 1; i < list.length && gapFrom === null; i++) {
+        if (Date.parse(list[i].started_at) - ends[i - 1] > GAP_SECONDS * 1000) gapFrom = ends[i - 1];
       }
+      const from = lastEnd === null ? dayStart : lastEnd;
+      if (gapFrom === null && t - from > GAP_SECONDS * 1000) gapFrom = from;
+      if (gapFrom !== null) throw new Error("There is time with no clock from " + hhmm(gapFrom) + ". Say what it was first");
+      const expected = expectedOn(d.day);
+      const isShort = expected !== null && (t - dayStart) / 1000 < expected - SHORT_SECONDS;
+      if (isShort && !d.short_reason) throw new Error("That day is shorter than your hours. Add the time or say why first");
+      if (!isShort) { d.short_reason = null; d.short_note = null; }
       if (t > Date.now() + 2 * minute) throw new Error("The finish time cannot be in the future");
       if (londonDate(t) !== d.day) throw new Error("The finish time must be on the day itself");
       if (live) live.ended_at = iso(Date.now());
@@ -208,7 +253,97 @@ window.makeDemoApi = function (scenario) {
       return { ...d, entries: undefined };
     },
 
+    // ---- set hours
+
+    async dayOff(date, reason, note, all) {
+      const list = missed();
+      if (!list.includes(date)) throw new Error("That is not a working day waiting for an answer");
+      if (reason === "other" && (note || "").trim().length < 2) throw new Error("\"Other\" needs a note saying what it was");
+      const which = all ? list : [date];
+      for (const day of which) daysOff.push({ person_id: me.id, day, reason, note: (note || "").trim() || null, said_by: me.id });
+      return which.length;
+    },
+
+    async openMissedDay(date, startIso) {
+      if (!missed().includes(date)) throw new Error("A day can only be started on the day itself");
+      if (londonDate(Date.parse(startIso)) !== date) throw new Error("The start time must be on the day itself");
+      const d = addDay(date, Date.parse(startIso));
+      d.opened_after = true;
+      return { ...d, entries: undefined };
+    },
+
+    async unopenMissedDay(dayId) {
+      const i = days.findIndex((x) => x.id === dayId && x.opened_after && !x.closed_at && !x.entries.length);
+      if (i < 0) throw new Error("That day already has time on it");
+      days.splice(i, 1);
+    },
+
+    async startEarlier(dayId, startIso) {
+      const d = days.find((x) => x.id === dayId && !x.closed_at);
+      if (!d) throw new Error("That is not one of your open days");
+      const t = Date.parse(startIso);
+      if (londonDate(t) !== d.day) throw new Error("The start time must be on the day itself");
+      const first = d.entries.length ? Math.min(...d.entries.map((e) => Date.parse(e.started_at))) : t;
+      if (t > Date.parse(d.started_at) && t > first) throw new Error("The start of a day cannot be after its first clock");
+      d.started_at = startIso;
+      return { ...d, entries: undefined };
+    },
+
+    async sayShort(dayId, reason, note) {
+      const d = days.find((x) => x.id === dayId && !x.closed_at);
+      if (!d) throw new Error("That is not one of your open days");
+      if (reason === "other" && (note || "").trim().length < 2) throw new Error("\"Other\" needs a note saying why");
+      d.short_reason = reason;
+      d.short_note = (note || "").trim() || null;
+      return { ...d, entries: undefined };
+    },
+
+    async pushKey() { return null; },
+    async pushSubscribe() {},
+
     // ---- the directors' page
+
+    async directorToday() {
+      if (!me.is_director) throw new Error("Directors only");
+      const n = Date.now(), t = today();
+      const back = [];                          // the last two working days
+      for (let k = 1; back.length < 2; k++) if (weekday(daysBack(k))) back.push(daysBack(k));
+      const waiting = [
+        { person_id: "p2", name: "Designer A", day: back[1], what: "no_clock" },
+        { person_id: "p3", name: "Designer B", day: back[0], what: "not_finished" },
+      ].filter((w) => !waitingOff.has(w.person_id + w.day));
+      return {
+        now: iso(n), today: todayDate(),
+        people: [
+          { id: "p2", name: "Designer A", usual_start: "08:00:00", expected: 8 * hour, used: true, off: null, last_stop: null,
+            day: { started_at: iso(n - 95 * minute), finished_at: null, closed_at: null, short_reason: null },
+            running: { kind: "concept", design: "Example garden, Ashby Road", note: null, started_at: iso(n - 95 * minute) } },
+          { id: "p3", name: "Designer B", usual_start: "00:00:00", expected: 6.5 * hour, used: true, off: null, last_stop: null,
+            day: null, running: null },
+          { id: "p4", name: "Designer C", usual_start: "08:00:00", expected: 8 * hour, used: true, off: null, last_stop: iso(n - 50 * minute),
+            day: { started_at: iso(n - 170 * minute), finished_at: null, closed_at: null, short_reason: null }, running: null },
+          { id: me.id, name: me.name, usual_start: null, expected: null, used: true, off: null,
+            day: t ? { ...t, entries: undefined } : null, running: null, last_stop: null },
+        ],
+        waiting,
+      };
+    },
+
+    async directorDayOff(personId, date, reason, note) {
+      if (!me.is_director) throw new Error("Directors only");
+      waitingOff.add(personId + date);
+      daysOff.push({ person_id: personId, day: date, reason, note: (note || "").trim() || null, said_by: me.id });
+    },
+
+    async directorDayOffRemove(personId, date) {
+      const i = daysOff.findIndex((o) => o.person_id === personId && o.day === date);
+      if (i >= 0) daysOff.splice(i, 1);
+      waitingOff.delete(personId + date);
+    },
+
+    async daysOff(date, personId) {
+      return daysOff.filter((o) => o.day === date && (!personId || o.person_id === personId)).map((o) => ({ ...o }));
+    },
 
     async directorDesigns() {
       if (!me.is_director) throw new Error("Directors only");

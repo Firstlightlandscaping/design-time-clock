@@ -17,6 +17,10 @@
     ["general_admin", "General emails and admin"], ["break", "Break"], ["other", "Other"],
   ];
   const LABEL = Object.fromEntries(DESIGN_KINDS.concat(OTHER_KINDS));
+  // why a working day has no clock, and why a day is shorter than the person's hours
+  const OFF_REASONS = [["holiday", "Holiday"], ["sick", "Sick"], ["other", "Other"]];
+  const SHORT_REASONS = [["holiday", "Holiday"], ["sick", "Sick"], ["appointment", "Appointment"], ["other", "Other"]];
+  const REASON = Object.fromEntries(SHORT_REASONS);
   const NEAR_SHARE = 0.15;      // "close to its hours" when under 15% is left
   const NUDGE_MINUTES = 30;     // remind when nothing has been on the clock this long
   const REFRESH_MS = 60 * 1000;
@@ -99,7 +103,10 @@
     running: null,
     entries: [],
     day: null,
-    stale: null,                // an earlier day that was never finished: { day, entries }
+    stale: null,                // an earlier day that was never finished: { day, entries, expected }
+    missed: [],                 // earlier working days with no clock and no answer, oldest first
+    expectedToday: null,        // seconds this person is expected to work today, or null
+    shortLimitMs: 15 * 60 * 1000,   // a day this much shorter than the hours must be explained
     gapMs: 10 * 60 * 1000,      // a stretch with no clock longer than this must be explained
     offset: 0,                  // database time minus this computer's time, in ms
     lastSync: 0,
@@ -118,6 +125,17 @@
     tailOpen: false,            // explaining the stretch between the last clock and now
     morningAt: null,            // the finish time chosen for the day left open, in ms
     timeText: "",
+    // a working day with no clock
+    offPick: null,              // "worked" | "holiday" | "sick" | "other"
+    offNote: "",
+    offStart: "",
+    offAll: false,
+    // a day shorter than the hours
+    shortPick: null,
+    shortNote: "",
+    earlyOpen: false,
+    earlyText: "",
+    shortEnd: null,             // the finish time typed for a clock the database stopped, while "why short" is asked
     error: "",
     offline: false,
     pip: null,
@@ -169,9 +187,17 @@
   // Stretches with no clock longer than the limit. endMs: where the day ends, to check the last stretch too.
   // fromIso and toIso are the database's own times for the two ends. They are finer than the
   // millisecond this page counts in, and are sent back as they came so nothing overlaps.
-  function findGaps(entries, endMs) {
+  // day: the day itself, so the stretch between its start and its first clock is checked as well.
+  function findGaps(entries, endMs, day) {
     const list = entries.slice().sort((a, b) => startOf(a) - startOf(b));
     const gaps = [];
+    const dayStart = day ? Date.parse(day.started_at) : null;
+    if (dayStart !== null && list.length && startOf(list[0]) - dayStart > S.gapMs) {
+      gaps.push({ from: dayStart, to: startOf(list[0]), fromIso: day.started_at, toIso: list[0].started_at, lead: true });
+    }
+    if (dayStart !== null && !list.length && endMs !== null && endMs - dayStart > S.gapMs) {
+      gaps.push({ from: dayStart, to: endMs, fromIso: day.started_at, tail: true });
+    }
     for (let i = 1; i < list.length; i++) {
       const from = endOf(list[i - 1]), to = startOf(list[i]);
       if (to - from > S.gapMs) gaps.push({ from, to, fromIso: list[i - 1].ended_at, toIso: list[i].started_at });
@@ -196,17 +222,24 @@
     if (S.rest) return S.rest;
     if (S.stale) {
       if (S.morningAt === null) return null;
-      const g = findGaps(staleEntries(), S.morningAt)[0];
+      const g = findGaps(staleEntries(), S.morningAt, S.stale.day)[0];
       return g ? { ...g, dayId: S.stale.day.id } : null;
     }
     if (!S.day || S.day.closed_at) return null;
-    const inner = findGaps(S.entries, null)[0];
+    const inner = findGaps(S.entries, null, S.day)[0];
     if (inner) return { ...inner, dayId: S.day.id };
     if (S.tailOpen && !S.running) {
-      const tail = findGaps(S.entries, now()).find((g) => g.tail);
+      const tail = findGaps(S.entries, now(), S.day).find((g) => g.tail);
       if (tail) return { ...tail, dayId: S.day.id, toNow: true };
     }
     return null;
+  }
+
+  // How far a day falls short of the person's hours, in ms; 0 if it does not, or they have no set hours.
+  function shortOf(expectedSeconds, day, endMs) {
+    if (!expectedSeconds || !day) return 0;
+    const lack = expectedSeconds * 1000 - (endMs - Date.parse(day.started_at));
+    return lack > S.shortLimitMs ? lack : 0;
   }
 
   // ---------------------------------------------------------------- talking to the database
@@ -221,7 +254,10 @@
     S.running = st.running;
     S.entries = st.entries || [];
     S.stale = st.stale || null;
+    S.missed = st.missed || [];
+    S.expectedToday = st.expected_today || null;
     if (st.gap_seconds) S.gapMs = st.gap_seconds * 1000;
+    if (st.short_seconds) S.shortLimitMs = st.short_seconds * 1000;
     if (!S.stale) S.morningAt = null;
     S.designs = designs;
     S.totals = Object.fromEntries(totals.map((t) => [t.design_id, Number(t.worked_seconds)]));
@@ -229,6 +265,7 @@
     if (!S.selected && S.running && S.running.design_id) S.selected = S.running.design_id;
     if (S.running) setPaused(null);
     S.offline = false;
+    clearReminders();
   }
 
   function signature() {
@@ -237,7 +274,8 @@
       S.entries.map((e) => [e.ended_at, e.end_confirmed_at]),
       S.designs.map((d) => [d.id, d.name, d.hours_quoted]), S.selected, S.paused, S.noteFor, S.error, S.offline,
       !!S.pip, S.person && S.person.id, S.day && S.day.closed_at, S.stale && S.stale.day.id,
-      S.stale && S.stale.entries.length, g && [g.dayId, g.from, g.toNow ? 0 : g.to], S.finishOpen, S.morningAt]);
+      S.stale && S.stale.entries.length, g && [g.dayId, g.from, g.toNow ? 0 : g.to], S.finishOpen, S.morningAt,
+      S.missed, S.day && [S.day.started_at, S.day.short_reason], S.stale && [S.stale.day.started_at, S.stale.day.short_reason]]);
   }
 
   async function refresh() {
@@ -251,6 +289,7 @@
   // After every action: if the day left open has a finish time and nothing left to explain, close it.
   async function advance() {
     if (!S.stale || S.morningAt === null || currentGap()) return;
+    if (shortOf(S.stale.expected, S.stale.day, S.morningAt) && !S.stale.day.short_reason) return;   // the screen asks why
     try {
       await api.finishDay(S.stale.day.id, iso(S.morningAt));
       S.timeText = "";
@@ -397,9 +436,18 @@
 
   // ---- finishing today
 
+  function resetShort() {
+    S.shortPick = null;
+    S.shortNote = "";
+    S.earlyOpen = false;
+    S.earlyText = "";
+  }
+
   function openFinish() {
     S.finishOpen = true;
     S.tailOpen = false;
+    S.shortEnd = null;
+    resetShort();
     S.timeText = "";
     S.error = "";
     render();
@@ -408,6 +456,8 @@
   function closeFinish() {
     S.finishOpen = false;
     S.tailOpen = false;
+    S.shortEnd = null;
+    resetShort();
     S.rest = null;
     S.error = "";
     render();
@@ -417,13 +467,89 @@
     const pend = !S.running && unconfirmed(S.entries, false);
     let at = null;
     if (pend) {
-      at = stopTimeFrom(pend, S.timeText);
+      at = S.shortEnd !== null ? S.shortEnd : stopTimeFrom(pend, S.timeText);
       if (at === null) return;
+    }
+    // shorter than the person's hours: the form asks why before the day can close
+    if (shortOf(S.expectedToday, S.day, at === null ? now() : at) && !S.day.short_reason) {
+      if (pend) S.shortEnd = at;
+      S.error = "";
+      return render();
     }
     act(async () => {
       await api.finishDay(S.day.id, at === null ? null : iso(at));
       S.finishOpen = false;
+      S.shortEnd = null;
       setPaused(null);
+    });
+  }
+
+  // ---- a day shorter than the person's hours
+
+  function saveShort(day) {
+    const p = S.shortPick;
+    if (!p) return fail("Press why the day is short, then Save.");
+    const note = S.shortNote.trim();
+    if (p === "other" && note.length < 2) return fail("Type a few words saying why, then Save.");
+    act(async () => {
+      await api.sayShort(day.id, p, p === "other" ? note : null);
+      resetShort();
+    });
+  }
+
+  // "I started earlier" was given the wrong time: put the start back to the day's first clock
+  function undoEarlier(g) {
+    act(async () => {
+      await api.startEarlier(g.dayId, g.toIso);
+      S.gapKey = null;
+    });
+  }
+
+  function saveEarlier(day) {
+    const start = Date.parse(day.started_at);
+    const at = typedTime(day.day, S.earlyText);
+    if (at === null || at >= start) return fail("Give the time you started, before " + hhmm(start) + ".");
+    act(async () => {
+      await api.startEarlier(day.id, iso(at));
+      resetShort();
+    });
+  }
+
+  // ---- a working day with no clock
+
+  function resetOff() {
+    S.offPick = null;
+    S.offNote = "";
+    S.offStart = "";
+    S.offAll = false;
+  }
+
+  function saveOff() {
+    const day = S.missed[0], p = S.offPick;
+    if (!p) return fail("Press what the day was.");
+    if (p === "worked") {
+      const at = typedTime(day, S.offStart);
+      if (at === null) return fail("Give the time you started that day, like 08:00.");
+      return act(async () => {
+        await api.openMissedDay(day, iso(at));
+        resetOff();
+        S.timeText = "";
+      });
+    }
+    const note = S.offNote.trim();
+    if (p === "other" && note.length < 2) return fail("Type a few words saying what it was, then Save.");
+    act(async () => {
+      await api.dayOff(day, p, p === "other" ? note : null, S.offAll && S.missed.length > 1);
+      resetOff();
+    });
+  }
+
+  function notWorkedAfterAll() {
+    const day = S.stale.day;
+    act(async () => {
+      await api.unopenMissedDay(day.id);
+      S.morningAt = null;
+      S.timeText = "";
     });
   }
 
@@ -458,14 +584,19 @@
     }
     const lastEnd = Math.max(Date.parse(day.started_at), ...S.stale.entries.map(endOf));
     let at = typedTime(day.day, S.timeText);
-    if (at !== null && at < lastEnd && hhmm(at) === hhmm(lastEnd)) at = lastEnd;
-    if (at === null || at < lastEnd) return fail("Give the time you finished, " + hhmm(lastEnd) + " or later.");
+    if (!S.stale.entries.length) {
+      if (at === null || at <= lastEnd) return fail("Give the time you finished, after " + hhmm(lastEnd) + ".");
+    } else {
+      if (at !== null && at < lastEnd && hhmm(at) === hhmm(lastEnd)) at = lastEnd;
+      if (at === null || at < lastEnd) return fail("Give the time you finished, " + hhmm(lastEnd) + " or later.");
+    }
     if (at > now()) return fail("That time has not happened yet.");
     useMorningTime(at);
   }
 
   function changeMorningTime() {
     S.morningAt = null;
+    resetShort();
     S.rest = null;
     S.error = "";
     render();
@@ -502,6 +633,8 @@
     await load();
     S.screen = S.person ? "clock" : "noperson";
     render();
+    keepSubscribed();
+    clearReminders();
   }
 
   // ---------------------------------------------------------------- reminders and the corner window
@@ -514,13 +647,57 @@
     if (!canNotify || Notification.permission !== "default") return;
     try {
       const asked = Notification.requestPermission();
-      if (asked && asked.then) asked.then(() => render(), () => {});
+      if (asked && asked.then) asked.then(() => { keepSubscribed(); render(); }, () => {});
     } catch (e) { /* notifications not available here */ }
   }
 
   function remindersBlocked() {
     S.error = "Chrome is blocking reminders for this page. Click the icon to the left of the web address, then allow Notifications.";
     render();
+  }
+
+  // Reminders that arrive with this page closed. Once the person has allowed reminders, this browser
+  // is signed up with Chrome's own delivery service and the database is told where to send them.
+  // Told again once a day, so a browser the database has lost comes back by itself.
+  const canPush = !demo && canNotify && "serviceWorker" in navigator && "PushManager" in window;
+  const b64u = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+  async function keepSubscribed() {
+    if (!canPush || Notification.permission !== "granted" || !S.person) return;
+    try {
+      const key = await api.pushKey();
+      if (!key) return;
+      const reg = await navigator.serviceWorker.register("sw.js");
+      await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== key) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      const j = sub.toJSON();
+      const mark = S.person.id + "|" + j.endpoint + "|" + londonDate(now());
+      if (store.get("push") === mark) return;
+      await api.pushSubscribe(j.endpoint, j.keys.p256dh, j.keys.auth);
+      store.set("push", mark);
+    } catch (e) {
+      console.warn("Reminders with the page closed are not set up: " + e.message);
+    }
+  }
+
+  // Take a reminder off the screen once it no longer applies.
+  async function clearReminders(extra) {
+    if (!canPush || S.screen !== "clock") return;
+    const gone = extra ? [extra] : [];
+    const settled = !S.stale && !S.missed.length;
+    if (S.day) gone.push("design-clock-start");
+    if (S.day && S.day.closed_at) gone.push("design-clock-finish");
+    if (S.running || (settled && (!S.day || S.day.closed_at))) gone.push("design-clock-five");
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return;
+      for (const n of await reg.getNotifications()) if (gone.includes(n.tag)) n.close();
+    } catch (e) { /* nothing to clear */ }
   }
 
   const canPip = "documentPictureInPicture" in window;
@@ -548,7 +725,7 @@
     const d = describe(S.running);
     const closed = S.day && S.day.closed_at;
     let body;
-    if (S.stale || currentGap()) {
+    if (S.stale || S.missed.length || currentGap()) {
       body = [
         h("div", { class: "pip-what" }, h("span", { class: "dot stop" }), h("b", {}, "A question for you")),
         h("div", { class: "pip-sub" }, "The clock page needs an answer before you carry on."),
@@ -643,13 +820,13 @@
     applyLive(document, v);
     if (S.pip) applyLive(S.pip.document, v);
 
-    const open = S.day && !S.day.closed_at && !S.stale;
+    const open = S.day && !S.day.closed_at && !S.stale && !S.missed.length;
     const late = !!open && !S.running && v.idleMinutes >= NUDGE_MINUTES;
     document.body.classList.toggle("late", late);
     if (S.pip) S.pip.document.body.classList.toggle("late", late);
 
     const d = describe(S.running);
-    document.title = S.stale || currentGap() ? "A question for you - Design clock"
+    document.title = S.stale || S.missed.length || currentGap() ? "A question for you - Design clock"
       : S.running ? v.clock.slice(0, -3) + " - " + d.main
       : S.day && S.day.closed_at ? "Day finished - Design clock" : "No clock running - Design clock";
 
@@ -696,7 +873,7 @@
     else if (S.screen === "login") root.replaceChildren(loginScreen());
     else if (S.screen === "noperson") root.replaceChildren(noPersonScreen());
     else if (S.view === "directors" && S.person.is_director) root.replaceChildren(directors.page());
-    else root.replaceChildren(S.stale ? morningScreen(g) : clockScreen(g));
+    else root.replaceChildren(S.stale ? morningScreen(g) : S.missed.length ? missedScreen() : clockScreen(g));
 
     const focus = document.querySelector(".overlay [data-focus]") || document.querySelector("[data-focus]");
     if (focus) { focus.focus(); if (focus.type === "text") focus.setSelectionRange(focus.value.length, focus.value.length); }
@@ -896,6 +1073,8 @@
             : h("button", { class: "btn plain", type: "button", onclick: () => { S.splitOn = true; S.error = ""; render(); } }, "It was more than one thing"),
           S.stale && g.tail && !S.rest
             ? h("button", { class: "btn plain", type: "button", onclick: changeMorningTime }, "Change the finish time") : null,
+          g.lead && !S.rest
+            ? h("button", { class: "btn plain", type: "button", onclick: () => undoEarlier(g) }, "I did not start at " + hhmm(g.from)) : null,
           !S.stale && g.toNow
             ? h("button", { class: "btn plain", type: "button", onclick: closeFinish }, "Not yet, go back") : null)));
   }
@@ -951,10 +1130,12 @@
     const t = now();
     const start = Date.parse(S.day.started_at);
     const pend = !S.running && unconfirmed(S.entries, false);
-    const tail = !S.running && !pend ? findGaps(S.entries, t).find((g) => g.tail) : null;
-    const head = h("p", { class: "lead" }, dayName(S.day.day) + ". " + hhmm(start) + " to " + hhmm(t) + ", " + hoursText((t - start) / 1000));
+    const end = pend && S.shortEnd !== null ? S.shortEnd : t;
+    const tail = !S.running && !pend ? findGaps(S.entries, t, S.day).find((g) => g.tail) : null;
+    const lack = S.day.short_reason ? 0 : shortOf(S.expectedToday, S.day, end);
+    const head = h("p", { class: "lead" }, dayName(S.day.day) + ". " + hhmm(start) + " to " + hhmm(end) + ", " + hoursText((end - start) / 1000));
     let body;
-    if (pend) {
+    if (pend && S.shortEnd === null) {
       body = [stopQuestion(pend, true), errorBar(),
         h("div", { class: "modal-buttons" },
           h("button", { class: "btn on", type: "submit" }, "Close my day"),
@@ -968,8 +1149,15 @@
         h("div", { class: "modal-buttons" },
           h("button", { class: "btn on", type: "button", "data-focus": true, onclick: () => { S.tailOpen = true; S.error = ""; render(); } }, "Say what it was"),
           h("button", { class: "btn plain", type: "button", onclick: closeFinish }, "Not yet, go back"))];
+    } else if (lack) {
+      body = [shortQuestion(S.day, end, S.expectedToday, false), errorBar(),
+        h("div", { class: "modal-buttons" },
+          h("button", { class: "btn on", type: "button", onclick: () => saveShort(S.day) }, "Save"),
+          h("button", { class: "btn plain", type: "button", onclick: closeFinish }, "Not yet, go back"))];
     } else {
       body = [head, summaryBlock(S.entries),
+        S.day.short_reason && shortOf(S.expectedToday, S.day, end)
+          ? h("p", { class: "hint" }, "Shorter than your hours: " + REASON[S.day.short_reason] + (S.day.short_note ? ", " + S.day.short_note : "") + ".") : null,
         S.running ? h("p", { class: "hint" }, "Your clock on " + oneLine(S.running) + " stops when you close the day.") : null,
         errorBar(),
         h("div", { class: "modal-buttons" },
@@ -981,6 +1169,73 @@
       h("form", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "finish-title",
                   onsubmit: (ev) => { ev.preventDefault(); closeDay(); } },
         h("h2", { id: "finish-title" }, "Finish day"), body));
+  }
+
+  // A day shorter than the person's hours: add the time, or say why. Used by Finish day and by
+  // the day that was left open.
+  function shortQuestion(day, endMs, expected, earlier) {
+    const start = Date.parse(day.started_at);
+    const lack = shortOf(expected, day, endMs);
+    const other = S.shortPick === "other";
+    return [
+      h("div", { class: "blocked" },
+        h("b", {}, hoursText(lack / 1000) + " short of your " + hoursText(expected) + " day"),
+        h("span", {}, dayName(day.day) + ": " + hhmm(start) + " to " + hhmm(endMs) + " is " + hoursText((endMs - start) / 1000) + ". Add the time, or say why.")),
+      h("h3", {}, "I worked longer than that"),
+      S.earlyOpen
+        ? h("div", { class: "note" },
+            h("label", { for: "early-time" }, "I started at"),
+            h("div", { class: "note-row" },
+              h("input", { id: "early-time", type: "time", value: S.earlyText, "data-focus": true, oninput: (ev) => { S.earlyText = ev.target.value; } }),
+              h("button", { class: "btn on", type: "button", onclick: () => saveEarlier(day) }, "Use this time"),
+              h("button", { class: "btn plain", type: "button", onclick: () => { S.earlyOpen = false; S.error = ""; render(); } }, "Cancel")),
+            h("p", { class: "hint" }, "Next you say what that time was."))
+        : h("div", { class: "modal-buttons flat" },
+            h("button", { class: "btn", type: "button", onclick: () => { S.earlyOpen = true; S.shortPick = null; S.error = ""; render(); } }, "I started earlier"),
+            earlier ? h("button", { class: "btn", type: "button", onclick: changeMorningTime }, "I finished later") : null),
+      h("h3", {}, "I was not working the rest of the day"),
+      h("div", { class: "kinds four" }, SHORT_REASONS.map(([key, label]) =>
+        h("button", { class: "btn" + (S.shortPick === key ? " on" : ""), type: "button", "aria-pressed": S.shortPick === key ? "true" : "false",
+                      onclick: () => { S.shortPick = key; S.earlyOpen = false; S.error = ""; render(); } }, label))),
+      other ? h("div", { class: "note" },
+        h("label", { for: "short-note" }, "Why? A few words."),
+        h("input", { id: "short-note", type: "text", maxlength: "120", value: S.shortNote, autocomplete: "off", "data-focus": true,
+                     oninput: (ev) => { S.shortNote = ev.target.value; } })) : null,
+    ];
+  }
+
+  // An earlier working day has no clock at all. Nothing else can be done until it is answered.
+  function missedScreen() {
+    const day = S.missed[0], more = S.missed.length - 1;
+    const short = dayName(day).split(" ")[0];
+    const p = S.offPick;
+    const pick = (key, label) => h("button", { class: "btn" + (p === key ? " on" : ""), type: "button", "aria-pressed": p === key ? "true" : "false",
+                                               onclick: () => { S.offPick = key; S.error = ""; render(); } }, label);
+    return h("div", { class: "page" },
+      demo ? h("p", { class: "demo-bar" }, "Demo. Made-up designs. Nothing is saved.") : null,
+      pageHeader(false),
+      S.offline ? h("p", { class: "offline" }, "Not connected. Showing what was last known; it will catch up by itself.") : null,
+      h("form", { class: "card morning", onsubmit: (ev) => { ev.preventDefault(); saveOff(); } },
+        h("h2", {}, "No clock on " + dayName(day)),
+        h("p", { class: "lead" }, short + " is one of your working days. What was it?"),
+        more ? h("p", { class: "hint" }, (more + 1) + " working days have no clock, up to " + dayName(S.missed[more]) + ". This is the first.") : null,
+        h("div", { class: "kinds four" }, pick("worked", "I worked"), OFF_REASONS.map(([key, label]) => pick(key, label))),
+        p === "worked" ? h("div", { class: "note" },
+          h("label", { for: "off-start" }, "When did you start that day?"),
+          h("div", { class: "note-row" },
+            h("input", { id: "off-start", type: "time", value: S.offStart, "data-focus": true, oninput: (ev) => { S.offStart = ev.target.value; } })),
+          h("p", { class: "hint" }, "Next you say when you finished and what the time was. It will show as filled in afterwards.")) : null,
+        p === "other" ? h("div", { class: "note" },
+          h("label", { for: "off-note" }, "What was it? A few words."),
+          h("input", { id: "off-note", type: "text", maxlength: "120", value: S.offNote, autocomplete: "off", "data-focus": true,
+                       oninput: (ev) => { S.offNote = ev.target.value; } })) : null,
+        more && p && p !== "worked" ? h("label", { class: "check" },
+          h("input", { type: "checkbox", checked: S.offAll, onchange: (ev) => { S.offAll = ev.target.checked; } }),
+          "The same for all " + (more + 1) + " days") : null,
+        errorBar(),
+        h("div", { class: "modal-buttons" },
+          h("button", { class: "btn on", type: "submit" }, p === "worked" ? "Continue" : "Save")),
+        h("p", { class: "hint" }, "Today's clock starts once this is answered.")));
   }
 
   // ---- the pages
@@ -1037,7 +1292,23 @@
     const pend = unconfirmed(S.stale.entries, true);
     const lastEnd = Math.max(Date.parse(day.started_at), ...S.stale.entries.map(endOf));
     const short = dayName(day.day).split(" ")[0];
-    const question = pend
+    const empty = !S.stale.entries.length;
+    const lack = S.morningAt !== null && !g && !day.short_reason ? shortOf(S.stale.expected, day, S.morningAt) : 0;
+    const question = lack
+      ? h("form", { onsubmit: (ev) => { ev.preventDefault(); saveShort(day); } },
+          shortQuestion(day, S.morningAt, S.stale.expected, true),
+          errorBar(),
+          h("div", { class: "modal-buttons" }, h("button", { class: "btn on", type: "submit" }, "Save")))
+      : empty
+      ? h("form", { onsubmit: (ev) => { ev.preventDefault(); submitMorning(); } },
+          h("p", { class: "lead" }, dayName(day.day) + ". You started at " + hhmm(lastEnd) + ". When did you finish?"),
+          h("div", { class: "morning-row" },
+            h("input", { id: "finish-time", type: "time", "aria-label": "Finish time", value: S.timeText, "data-focus": true,
+                         oninput: (ev) => { S.timeText = ev.target.value; } }),
+            h("button", { class: "btn on", type: "submit" }, "Use this time"),
+            h("button", { class: "btn plain", type: "button", onclick: notWorkedAfterAll }, "I did not work that day")),
+          g ? null : errorBar())
+      : pend
       ? h("form", { onsubmit: (ev) => { ev.preventDefault(); submitMorning(); } },
           h("p", { class: "lead" }, dayName(day.day) + "."),
           stopQuestion(pend, false),
@@ -1057,7 +1328,7 @@
       pageHeader(false),
       S.offline ? h("p", { class: "offline" }, "Not connected. Showing what was last known; it will catch up by itself.") : null,
       h("section", { class: "card morning" },
-        h("h2", {}, yesterday ? "Yesterday was left open" : dayName(day.day) + " was left open"),
+        h("h2", {}, day.opened_after ? "Filling in " + dayName(day.day) : yesterday ? "Yesterday was left open" : dayName(day.day) + " was left open"),
         question,
         h("p", { class: "hint" }, short + " closes, then today's clock starts.")),
       h("section", { class: "today morning" },
@@ -1069,7 +1340,7 @@
   // ---------------------------------------------------------------- the directors' page (js/directors.js)
 
   const directors = window.makeDirectorsPage({
-    api, h, hoursText, hhmm, dayName, londonDate, typedTime, LABEL, DESIGN_KINDS, OTHER_KINDS, now,
+    api, h, hoursText, hhmm, dayName, londonDate, londonMs, typedTime, LABEL, REASON, OFF_REASONS, DESIGN_KINDS, OTHER_KINDS, now,
     redraw: () => render(), header: () => pageHeader(false),
   });
 
@@ -1080,6 +1351,8 @@
       act(async () => {});          // read the clock again: entries may have been changed
     } else {
       S.view = "directors";
+      askForReminders();
+      clearReminders("design-clock-directors");
       render();
       directors.open();
     }

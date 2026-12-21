@@ -70,7 +70,61 @@ window.makeApi = function (cfg) {
       return check(await client.rpc("finish_day", { p_day: dayId, p_finished: finishedIso || null }));
     },
 
+    // ---- set hours: a working day with no clock, and a day shorter than your hours
+
+    // "I was not at work" on a working day with no clock; all = the same for every day still waiting
+    async dayOff(date, reason, note, all) {
+      return check(await client.rpc("day_off", { p_day: date, p_reason: reason, p_note: note || null, p_all: !!all }));
+    },
+
+    // "I worked" on a working day with no clock: open that day from the time given
+    async openMissedDay(date, startIso) {
+      return check(await client.rpc("open_missed_day", { p_day: date, p_start: startIso }));
+    },
+
+    // pressed "I worked" by mistake: take the empty day away again
+    async unopenMissedDay(dayId) {
+      return check(await client.rpc("unopen_missed_day", { p_day: dayId }));
+    },
+
+    // "I started before my first press"
+    async startEarlier(dayId, startIso) {
+      return check(await client.rpc("start_earlier", { p_day: dayId, p_start: startIso }));
+    },
+
+    async sayShort(dayId, reason, note) {
+      return check(await client.rpc("say_short", { p_day: dayId, p_reason: reason, p_note: note || null }));
+    },
+
+    // ---- reminders that arrive with the page closed
+
+    async pushKey() {
+      return check(await client.rpc("push_public_key"));
+    },
+
+    async pushSubscribe(endpoint, p256dh, auth) {
+      return check(await client.rpc("push_subscribe", { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth }));
+    },
+
     // ---- the directors' page. The database refuses all of these to anyone who is not a director.
+
+    async directorToday() {
+      return check(await client.rpc("director_today"));
+    },
+
+    async directorDayOff(personId, date, reason, note) {
+      return check(await client.rpc("director_day_off", { p_person: personId, p_day: date, p_reason: reason, p_note: note || null }));
+    },
+
+    async directorDayOffRemove(personId, date) {
+      return check(await client.rpc("director_day_off_remove", { p_person: personId, p_day: date }));
+    },
+
+    async daysOff(date, personId) {
+      let q = client.from("days_off").select("person_id, day, reason, note, said_by").eq("day", date);
+      if (personId) q = q.eq("person_id", personId);
+      return check(await q);
+    },
 
     async directorDesigns() {
       return check(await client.rpc("director_designs"));
@@ -87,7 +141,7 @@ window.makeApi = function (cfg) {
     // everyone's day (or one person's) on a date, with its entries
     async dayEntries(date, personId) {
       let q = client.from("days")
-        .select("id, person_id, day, started_at, finished_at, closed_at, closed_next_day, clock_left_running, entries(*)")
+        .select("id, person_id, day, started_at, finished_at, closed_at, closed_next_day, clock_left_running, opened_after, short_reason, short_note, entries(*)")
         .eq("day", date);
       if (personId) q = q.eq("person_id", personId);
       return check(await q);
